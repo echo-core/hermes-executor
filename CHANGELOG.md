@@ -2,6 +2,8 @@
 
 ## 0.8 preview
 
+- Show Action mode and Save mode directly on the Executor connection page.
+
 - Choose Native, Restricted or Discovery once per profile. Keep Restricted on upgrades.
 - Recheck live signatures and mode before dispatch. Preserve pending requests for human review.
 

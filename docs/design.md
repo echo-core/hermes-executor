@@ -24,7 +24,8 @@ path count. It returns no URL, credentials or raw configuration. Unsupported
 configuration backends and policy errors fail closed. The desktop page reads
 server summaries and uses native add and test RPCs. Hermes rejects duplicate
 names. The profile selection includes the connection ID. Switching routes
-remounts the form and cancels pending OAuth work. The separate built-in
+remounts the form and cancels pending OAuth work. The mode selector rechecks the route policy and writes only mode through
+`plugins.manage` settings, then reads the policy back. The separate built-in
 Agent settings form uses Hermes's settings scope selector.
 
 ## Action policy and recovery

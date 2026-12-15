@@ -29,6 +29,11 @@ globalThis.sdk = {
     requestProfile: async (r, method, args) => {
       calls.push({ r, method, args })
       if (method === 'plugin.executor.connection.policy') return { policy, mode: server?.actionMode, granted: true, read_count: 3 }
+      if (method === 'plugins.manage') {
+        if (server.refuse) throw new Error('denied')
+        if (!server.ignore) server.actionMode = args.values.mode
+        return { ok: true, written: ['mode'] }
+      }
       if (method === 'mcp.servers.list') return { servers: server ? [server] : [] }
       if (method === 'mcp.servers.add') {
         assert.equal(server, null)
@@ -120,5 +125,54 @@ for (const [actionMode, warning] of [['native', /Writes may run immediately/], [
     await mount('managed', { ...existing, actionMode })
     assert.match(document.body.textContent, warning)
     assert.ok(input().readOnly)
+  })
+}
+
+const mode = () => document.querySelectorAll('select')[1]
+async function choose(select, value) {
+  await act(async () => {
+    select.value = value
+    select.dispatchEvent(new window.Event('change', { bubbles: true }))
+  })
+}
+test('connection page saves only mode on the selected profile after explicit confirmation', async () => {
+  await mount('managed', { ...existing, actionMode: 'restricted' })
+  assert.match(mode().parentElement.textContent, /Action mode/)
+  assert.deepEqual([...mode().options].map(o => o.value), ['restricted', 'native', 'discovery'])
+  assert.equal(mode().value, 'restricted')
+  assert.ok(button('Save mode').disabled)
+  await choose(mode(), 'native')
+  assert.match(document.body.textContent, /Writes may run immediately/)
+  assert.ok(!calls.some(c => c.method === 'plugins.manage'))
+  await act(async () => button('Save mode').click())
+  assert.deepEqual(calls.filter(c => c.method === 'plugins.manage'), [
+    { r: route, method: 'plugins.manage', args: { action: 'settings', key: 'executor', values: { mode: 'native' } } }
+  ])
+  assert.match(document.body.textContent, /Mode saved/)
+  assert.equal(mode().value, 'native')
+  assert.ok(button('Save mode').disabled && input().readOnly)
+})
+test('mode draft follows neither an external change nor a profile switch', async () => {
+  await mount('managed', { ...existing, actionMode: 'restricted' })
+  await choose(mode(), 'native')
+  server.actionMode = 'discovery'
+  await act(async () => button('Save mode').click())
+  assert.equal(mode().value, 'discovery')
+  assert.ok(!calls.some(c => c.method === 'plugins.manage'))
+  await choose(mode(), 'native')
+  const profiles = document.querySelector('select')
+  await choose(profiles, profiles.options[2].value)
+  assert.equal(mode().value, 'discovery')
+  assert.ok(button('Save mode').disabled)
+})
+for (const flag of ['refuse', 'ignore']) {
+  test('no false confirmation when server will ' + flag + ' mode change', async () => {
+    await mount('user', { ...existing, actionMode: 'restricted', [flag]: true })
+    await choose(mode(), 'native')
+    await act(async () => button('Save mode').click())
+    assert.match(document.body.textContent, /Could not confirm/)
+    assert.equal(mode(), undefined)
+    await act(async () => button('Refresh').click())
+    assert.equal(mode().value, 'restricted')
   })
 }

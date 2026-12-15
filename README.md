@@ -4,7 +4,8 @@ Find connected apps and inspect live action signatures through a profile's exist
 [Executor](https://executor.sh) MCP server. One native Python plugin provides
 the `executor:routing` skill and discovery tools.
 
-Choose **Action mode** once under Agent settings for the target profile.
+Open Settings → Plugins → Executor. Select the connection and profile,
+choose **Action mode** below the connection controls and click **Save mode**.
 Reload the plugin and start a fresh chat after changing mode.
 
 | Mode | Helper access |

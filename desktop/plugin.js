@@ -55,7 +55,10 @@ function button(title, onClick, disabled = false) {
   } }, title)
 }
 
+const modes = { restricted: 'Restricted', native: 'Native', discovery: 'Discovery only' }
+
 function Connection({ route }) {
+  const [draft, setDraft] = useState('')
   const [info, setInfo] = useState(null)
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState('')
@@ -71,9 +74,24 @@ function Connection({ route }) {
       let data = await inspect(route)
       if (cancelled()) return
       setInfo(data)
+      setDraft('')
       if (action !== 'Refresh' && (data.url !== info.url || data.managed !== info.managed ||
-          data.exists !== info.exists || data.signedIn !== info.signedIn)) {
-        setMessage('The connection changed. Review the current settings and try again.')
+          data.mode !== info.mode || data.exists !== info.exists || data.signedIn !== info.signedIn)) {
+        setMessage('Settings changed. Review the current settings and try again.')
+        return
+      }
+      if (action === 'Save mode') {
+        if (!Object.hasOwn(modes, data.mode) || !Object.hasOwn(modes, draft) || draft === data.mode) return
+        const saved = await request(route, 'plugins.manage', {
+          action: 'settings', key: serverName, values: { mode: draft }
+        })
+        if (cancelled()) return
+        if (!saved?.ok || !saved.written?.includes('mode')) throw new Error('Save failed')
+        data = await inspect(route)
+        if (cancelled()) return
+        setInfo(data)
+        if (data.mode !== draft) throw new Error('Mode not confirmed')
+        setMessage('Mode saved. Reload the agent plugin and start a new chat to apply it.')
         return
       }
       if (action === 'Save and connect') {
@@ -108,6 +126,11 @@ function Connection({ route }) {
       }
     } catch {
       if (cancelled()) return
+      if (action === 'Save mode') {
+        setInfo(null)
+        setMessage('Could not confirm the mode. Refresh to check its value and your settings permissions.')
+        return
+      }
       if (action === 'Refresh') setInfo(null)
       setMessage(action === 'Refresh' ? 'Could not load policy. Check that Executor v0.8 is enabled on this profile.' :
         'Could not complete the request. Refresh to check the current connection before retrying.')
@@ -140,11 +163,20 @@ function Connection({ route }) {
       button('Refresh', () => run('Refresh'), !!busy),
       info?.exists && button('Open Connectors', () => connector(route), !!busy)),
     el('div', { role: 'status', style: note }, busy ? busy + '…' : message),
-    info && el('div', { style: { ...note, borderTop: line, paddingTop: 12 } },
-      !info.granted ? 'Plugin access is off. The profile owner must grant executor in the plugin MCP allowlist.' :
-      info.mode === 'native' ? 'Native · Executor controls access. Writes may run immediately.' :
-      info.mode === 'discovery' ? 'Discovery only · The plugin cannot run actions.' :
-      'Restricted · ' + info.count + ' approved read paths. Change mode under Agent settings.'))
+    info && !info.granted && el('p', { style: note },
+      'Plugin access is off. The profile owner must grant executor in the plugin MCP allowlist.'),
+    info && (Object.hasOwn(modes, info.mode) ?
+      el('div', { style: { display: 'grid', gap: 8, borderTop: line, paddingTop: 12 } },
+        el('label', { style: { display: 'grid', gap: 6 } }, 'Action mode',
+          el('select', { style: field, disabled: !!busy, value: draft || info.mode,
+            onChange: event => { setDraft(event.target.value); setMessage('') } },
+          Object.entries(modes).map(([value, label]) => el('option', { key: value, value }, label)))),
+        el('div', { style: note }, (draft || info.mode) === 'native' ?
+          'Executor controls access. Writes may run immediately. No read list is required.' :
+          (draft || info.mode) === 'discovery' ? 'The plugin cannot run actions.' :
+          info.count + ' approved read paths. Only these paths can run through the helper.'),
+        el('div', null, button('Save mode', () => run('Save mode'), !!busy || !draft || draft === info.mode))) :
+      el('p', { style: note }, 'Action mode unavailable. Check the agent plugin version and refresh.')))
 }
 
 function Settings() {
