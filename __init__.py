@@ -99,18 +99,36 @@ def _failure(error):
     return _error("Executor request failed. Check the active profile's connection and inputs.")
 
 
+_DOT_MEMBER = re.compile(r"\.([A-Za-z0-9_$][A-Za-z0-9_$-]*)")
+
+
 def _matches(namespace, path):
-    return (
-        isinstance(namespace, str)
-        and bool(namespace.strip())
-        and "." not in namespace
-        and isinstance(path, str)
-        and path.startswith(
-            (f"tools.{namespace}.", f"tools[{json.dumps(namespace, ensure_ascii=False)}].")
-        )
-        and "*" not in path
-        and all(part.strip() for part in path.split("."))
-    )
+    # Executor expressions can mix dot and JSON-quoted bracket members.
+    # Compare the first member only. Never rewrite the discovered path.
+    if not isinstance(namespace, str) or not namespace.strip() or "." in namespace:
+        return False
+    if not isinstance(path, str) or not path.startswith("tools"):
+        return False
+    pos = 5
+    count = 0
+    while pos < len(path):
+        if match := _DOT_MEMBER.match(path, pos):
+            member = match[1]
+            pos = match.end()
+        elif path.startswith('["', pos):
+            try:
+                member, end = json.JSONDecoder().raw_decode(path, pos + 1)
+            except ValueError:
+                return False
+            if not path.startswith("]", end) or not member.strip() or "*" in member:
+                return False
+            pos = end + 1
+        else:
+            return False
+        if not count and member != namespace:
+            return False
+        count += 1
+    return count >= 2
 
 
 def _call_args(args):

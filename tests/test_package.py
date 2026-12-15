@@ -573,3 +573,36 @@ def test_quoted_namespace_requires_exact_app_and_action(path):
     ctx = Context()
     assert ctx.run("describe", namespace="example", path=path)["error"]
     assert not ctx.calls
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        'tools.example["list-items"]',
+        'tools["example"]["$group"]["item-key"]',
+        r'tools["ex\u0061mple"].router["get-item"]',
+        'tools.example["%constructor"]',
+    ],
+)
+def test_mixed_path_members(path):
+    ctx = Context({"items": [{"path": path, "signature": "()"}]})
+    assert ctx.run("describe", namespace="example", path=path)["action_ref"]
+    assert ctx.calls[0][2] == {"paths": [path]}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        'tools.example["x"',
+        "tools.example[0]",
+        'tools.example["*"]',
+        'tools.example["x"]suffix',
+        'tools["example"]',
+        'tools["example.other"].get',
+        'tools.example["x"].',
+    ],
+)
+def test_malformed_members_never_reach_mcp(path):
+    ctx = Context()
+    assert ctx.run("describe", namespace="example", path=path)["error"]
+    assert not ctx.calls
