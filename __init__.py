@@ -105,7 +105,9 @@ def _matches(namespace, path):
         and bool(namespace.strip())
         and "." not in namespace
         and isinstance(path, str)
-        and path.startswith(f"tools.{namespace}.")
+        and path.startswith(
+            (f"tools.{namespace}.", f"tools[{json.dumps(namespace, ensure_ascii=False)}].")
+        )
         and "*" not in path
         and all(part.strip() for part in path.split("."))
     )

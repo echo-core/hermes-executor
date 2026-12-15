@@ -532,3 +532,44 @@ def test_return_union_does_not_mask_account_nesting_or_add_paging():
     ctx = Context({"items": [{"path": PATH, "signature": sig}]})
     out = ctx.run("describe", namespace="example", path=PATH)
     assert "input_layout" in out and "paging" not in out
+
+
+def test_quoted_namespace_preserves_exact_path_and_reference():
+    path = 'tools["example-app"].list_items'
+    ctx = Context({"items": [{"path": path, "signature": "list()"}]})
+    args = {"path": path, "namespace": "example-app"}
+    desc = ctx.run("describe", **args)
+    assert ctx.calls[-1] == ("executor", "describe", {"paths": [path]})
+    original = ctx.call_mcp
+
+    def dispatch(server, op, params):
+        if op == "call":
+            ctx.reply = {
+                "ok": True,
+                "result": {
+                    "status": "completed",
+                    "execution": {"ok": True, "value": {"path": path, "ok": True, "value": []}},
+                },
+            }
+        return original(server, op, params)
+
+    ctx.call_mcp = dispatch
+    result = ctx.run("call", **args, action_ref=desc["action_ref"], input={})
+    assert result["ok"]
+    assert ctx.calls[-1] == ("executor", "call", {"calls": {"path": path, "input": {}}})
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        'tools["example-app"].list',
+        'tools["example"].',
+        'tools["example"].*',
+        'tools["example"]extra.list',
+        'tools["example"].nested..get',
+    ],
+)
+def test_quoted_namespace_requires_exact_app_and_action(path):
+    ctx = Context()
+    assert ctx.run("describe", namespace="example", path=path)["error"]
+    assert not ctx.calls

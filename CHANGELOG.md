@@ -2,6 +2,8 @@
 
 ## 0.10 preview
 
+- Accept JSON-quoted app names in action paths and preserve their exact spelling.
+
 - Show path requirements and paging fields from live schemas.
 - Catch missing account nesting, route values and unsupported page limits on simple routes.
 - Block concurrent and unresolved repeats of the same action within a turn.
