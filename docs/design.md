@@ -10,7 +10,7 @@ authority than the four operations used here. Audit changes before updating.
 Search preserves pagination and partial availability. Description requires
 an exact match and returns Executor's signature verbatim. Guidance reads live
 app skills. Results are untrusted. The plugin reports incomplete results
-and leaves retries to the caller.
+and stops after uncertain results.
 It validates the envelope and forwards the complete input object once.
 Executor validates action-specific fields. The helper checks both result
 levels and preserves pending requests for native resume.
@@ -19,8 +19,8 @@ levels and preserves pending requests for native resume.
 
 Search preserves server ordering. Compact input types and full signatures
 provide optional path and pagination hints. For simple generated routes
-the helper rejects absent required path values and unsupported paging
-fields in closed, flat queries before dispatch. These checks are partial.
+the helper checks required account and input nesting, missing path values
+and unsupported paging fields in closed, flat queries before dispatch. These checks are partial.
 Executor validates the actual payload. No app names, model branches or
 action catalog are involved.
 

@@ -480,3 +480,48 @@ def test_inflight_blocks_duplicates_but_success_releases_path():
             release.set()
         assert first.result()["ok"]
     assert ctx.run("call", **args)["ok"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"accountId": "A", "query": {"limit": 1}},
+        {"query": {"limit": 1}},
+        {"input": {"query": {"limit": 1}}},
+        {"accountId": "A", "input": []},
+    ],
+)
+def test_wrapped_action_rejects_missing_layers_before_dispatch_then_accepts_correction(bad):
+    data = {"status": "completed", "execution": {"ok": True, "value": {"ok": True, "value": True}}}
+    ctx = Context(data)
+    args = prepare(ctx, '(input: { accountId: "A", input: { query?: { limit?: number } } }) => R')
+    args["input"] = bad
+    out = ctx.run("call", **args)
+    assert not out["dispatched"] and "nesting" in out["error"]
+    args["input"] = {"accountId": "A", "input": {"query": {"limit": 1}}}
+    assert ctx.run("call", **args)["ok"]
+    assert [x[1] for x in ctx.calls].count("call") == 1
+
+
+@pytest.mark.parametrize(
+    "sig",
+    [
+        "{accountId: string, input?: {}}",
+        "{accountId: string, query: {}}",
+        "{accountId: string, input: {}} | {query: {}}",
+    ],
+)
+def test_optional_or_flat_actions_keep_their_own_shape(sig):
+    ctx = Context()
+    args = prepare(ctx, sig)
+    args["input"] = {"accountId": "A", "query": {}}
+    ctx.run("call", **args)
+    assert ctx.calls[-1][1] == "call"
+
+
+def test_account_type_comes_from_server():
+    ctx = Context()
+    args = prepare(ctx, "(input: { accountId: number, input: {} }) => R")
+    args["input"] = {"accountId": 0, "input": {}}
+    ctx.run("call", **args)
+    assert ctx.calls[-1][1] == "call"

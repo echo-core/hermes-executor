@@ -11,7 +11,7 @@ TEXT = {"type": "string", "minLength": 1}
 TOOLS = {
     "executor_call": (
         "call",
-        "Run one user-authorized action. Writes may execute immediately. Copy namespace, path and action_ref from executor_describe. Supply the full input including any required accountId. Never replay a paused or uncertain call.",
+        "Run one user-authorized action. Writes may execute immediately. Copy namespace, path and action_ref from executor_describe. For account-wrapped actions, use input.accountId and input.input for the action fields. Never replay a paused or uncertain call.",
         "path",
         {
             "namespace": {**TEXT, "description": "Requested app slug."},
@@ -129,6 +129,9 @@ def _call_args(args):
 
 # Recognize only the simple route object in Executor's generated input type.
 # A nested type, union of input shapes or unfamiliar syntax stays server-validated.
+_WRAPPED = re.compile(
+    r"^\s*(?:\(\s*input\s*:\s*)?\{\s*accountId\s*:\s*[^{};,]{1,2048}?,\s*input\s*:\s*\{"
+)
 _ROUTE = re.compile(
     r"^\s*(?:\(\s*input\s*:\s*)?\{\s*(?:accountId\s*:\s*[^{};,]{1,2048}?,\s*)?"
     r"input\s*:\s*\{\s*path\s*:\s*\{([^{}]{1,2048})\}\s*,?\s*"
@@ -158,6 +161,10 @@ def _shape(raw, query_args=None):
     if re.search(r"\}\s*\|", text):
         return {}
     out = {}
+    if _WRAPPED.match(text):
+        out["input_layout"] = (
+            "Use input.accountId and input.input. Put action fields inside input.input."
+        )
     match = _ROUTE.match(text)
     if match:
         fields = [_FIELD.fullmatch(x) for x in match[1].strip().rstrip(",").split(",")]
@@ -195,9 +202,11 @@ def _candidate(item):
     clean = {
         k: v
         for k, v in item.items()
-        if k not in ("action_ref", "next_tool", "required_path", "paging")
+        if k not in ("action_ref", "next_tool", "required_path", "paging", "input_layout")
     }
-    return {**_shape(item.get("input")), **clean}
+    hints = _shape(item.get("input"))
+    hints.pop("input_layout", None)
+    return {**hints, **clean}
 
 
 class _TurnGuard:
@@ -305,6 +314,16 @@ def _bind(ctx, operation, required, fields, key, guard):
                         or "Signature or access changed. Run executor_describe again before calling."
                     )
                 route = args["input"].get("input")
+                if live.get("input_layout"):
+                    account = args["input"].get("accountId")
+                    if (
+                        not isinstance(route, dict)
+                        or account is None
+                        or (isinstance(account, str) and not account.strip())
+                    ):
+                        raise ValueError(
+                            'Missing required nesting. Use "input": {"accountId": "ID", "input": {...}}. Copy the selected account ID from the live signature and preserve all action fields and limits.'
+                        )
                 path = route.get("path") if isinstance(route, dict) else None
                 if isinstance(route, dict):
                     _shape(live["items"][0]["signature"], route.get("query"))
@@ -381,6 +400,7 @@ def _bind(ctx, operation, required, fields, key, guard):
             ).encode()
             ref = hmac.digest(key, payload, "sha256").hex()[:16]
             data = dict(data)
+            data.pop("input_layout", None)
             data.pop("required_path", None)
             data.pop("paging", None)
             data = {

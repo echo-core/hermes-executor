@@ -3,7 +3,7 @@
 ## 0.10 preview
 
 - Show path requirements and paging fields from live schemas.
-- Catch missing route values and unsupported page limits on simple routes.
+- Catch missing account nesting, route values and unsupported page limits on simple routes.
 - Block concurrent and unresolved repeats of the same action within a turn.
 
 ## 0.9 preview
