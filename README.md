@@ -11,6 +11,11 @@ the `executor:routing` skill and the `executor_discovery` and `executor_reads` t
 | `executor_guidance` | An `app` slug lists guidance. Add a skill `name` to read it. |
 | `executor_call` | The same `namespace` and `path`, the returned `read_ref` and the complete `input` object matching the live signature. |
 
+For reads set `reads_only` to true on `executor_find`. This filters one
+live page locally. Follow `next` even if the page is empty. The optional
+`remaining_unfiltered` count includes matches outside the read list.
+Omit the filter for general discovery and native operations.
+
 Search reports `read_paths_on_page` for the current results and marks each
 matching item with `read_enabled`. Always check the signature before calling.
 The read helper fetches the signature again before dispatch and rechecks

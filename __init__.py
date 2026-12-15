@@ -27,10 +27,14 @@ TOOLS = {
     ),
     "executor_find": (
         "search",
-        "Search inside Executor for connected apps and actions. Set namespace to the app slug and query to action words. Prefer read_enabled matches for approved reads. Pass next unchanged to continue.",
+        "Search inside Executor for connected apps and actions. Set namespace to the app slug and query to action words. For reads set reads_only to true to see only profile-approved matches on each page. Pass next unchanged to continue.",
         "query",
         {
             "query": TEXT,
+            "reads_only": {
+                "type": "boolean",
+                "description": "Filter this page to approved read paths. Continue with next even on empty pages.",
+            },
             "namespace": {
                 **TEXT,
                 "description": "App slug. Set this whenever the user names a specific app.",
@@ -70,6 +74,9 @@ def _arguments(args, required, fields):
         if spec["type"] == "integer":
             if type(value) is not int or not spec["minimum"] <= value <= 9007199254740991:
                 raise ValueError(f"{field} must be an integer >= {spec['minimum']}.")
+        elif spec["type"] == "boolean":
+            if type(value) is not bool:
+                raise ValueError(f"{field} must be a boolean.")
         elif not isinstance(value, str) or not value.strip():
             raise ValueError(f"{field} must be a nonempty string.")
     if required == "path":
@@ -182,6 +189,7 @@ def _bind(ctx, operation, required, fields, key):
             params = (
                 _read_args(ctx, args) if operation == "call" else _arguments(args, required, fields)
             )
+            reads_only = operation == "search" and params.pop("reads_only", False)
             if operation == "call":
                 live = describe(args)
                 if not live.get("read_enabled") or not hmac.compare_digest(
@@ -247,6 +255,11 @@ def _bind(ctx, operation, required, fields, key):
         if operation == "search":
             if not isinstance(data.get("items"), list):
                 return _error("Missing Executor search results. Check the native schema.")
+            # Keep the server cursor in its original, unfiltered coordinate space.
+            data = dict(data)
+            data["items"] = [
+                dict(item) if isinstance(item, dict) else item for item in data["items"]
+            ]
             enabled = []
             for item in data["items"]:
                 if not isinstance(item, dict):
@@ -258,6 +271,15 @@ def _bind(ctx, operation, required, fields, key):
                 )
                 if item["read_enabled"] and path not in enabled:
                     enabled.append(path)
+            if reads_only:
+                data["items"] = [
+                    item
+                    for item in data["items"]
+                    if isinstance(item, dict) and item["read_enabled"]
+                ]
+                if isinstance(data.get("next"), dict) and data["next"]:
+                    data["next"] = {**data["next"], "reads_only": True}
+                data["remaining_unfiltered"] = data.pop("remaining", None)
             data.pop("read_paths_on_page", None)
             data = {"read_paths_on_page": enabled, **data}
             if "namespace" not in params and data["items"]:
@@ -267,7 +289,13 @@ def _bind(ctx, operation, required, fields, key):
                 )
             if data.get("unavailableApps"):
                 data["warning"] = "Some apps are unavailable. Results may be incomplete."
-            elif not data["items"]:
+            if reads_only and not data["items"]:
+                data["hint"] = (
+                    "No approved reads on this page. Follow next."
+                    if data.get("next")
+                    else "No approved reads on this page. Refine the query in the same app or check profile policy."
+                )
+            elif not data["items"] and not data.get("unavailableApps"):
                 data["hint"] = "No matches on this page. Try fewer words or omit namespace."
         return json.dumps(data, ensure_ascii=False)
 

@@ -16,6 +16,16 @@ Executor validates action-specific fields. The helper checks both result
 levels and preserves pending requests for native resume. It cannot determine
 whether a configured path is safe to read. The operator owns that review.
 
+## Read discovery
+
+Generic MCP annotations describe the discovery and dispatch tools. They
+do not establish permissions for the actions passed to those tools.
+Use only exact profile-reviewed paths, including for actions whose names
+suggest reads. Check the deployed input and operation before adding a path.
+The filter narrows visible actions on each page. It leaves the native
+cursor and availability warnings intact. It is not a permissions boundary.
+Profile grants cover the entire action, including optional input fields.
+
 ## Read references
 
 Describe requires an app namespace matching the exact path. For enabled

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Filter live searches to the profile's reviewed reads while preserving pagination.
+
+## 0.5 preview
+
 - Require matching app namespaces and verify live read references before dispatch.
 
 ## 0.4 preview

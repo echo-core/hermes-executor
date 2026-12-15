@@ -291,3 +291,40 @@ def test_changed_signature_and_other_registration():
     a.reply["result"]["items"][0]["signature"] = "changed()"
     assert not a.run("call", **args)["dispatched"]
     assert all(c[1] == "describe" for c in a.calls + b.calls)
+
+
+def test_read_filter_is_local_and_preserves_empty_page_cursor():
+    page = {"query": "list", "namespace": "example", "offset": 10}
+    ctx = Context(
+        {
+            "items": [{"path": "tools.example.delete", "read_enabled": True}, None],
+            "remaining": 4,
+            "next": page,
+            "unavailableApps": ["other"],
+        }
+    )
+    ctx.allowed = [PATH]
+    out = ctx.run("find", query="list", namespace="example", reads_only=True)
+    assert out["items"] == [] and out["remaining_unfiltered"] == 4 and "remaining" not in out
+    assert out["warning"] and "next" in out["hint"]
+    assert out["next"] == {**page, "reads_only": True}
+    ctx.reply["result"] = {"items": [{"path": PATH}, {"path": "tools.other.list"}]}
+    assert ctx.run("find", **out["next"])["items"] == [{"path": PATH, "read_enabled": True}]
+    assert ctx.calls[-1] == ("executor", "search", page)
+    assert "reads_only" not in ctx.calls[0][2]
+
+
+@pytest.mark.parametrize("value", [1, 0, None, "true", []])
+def test_bad_filter_never_dispatches(value):
+    ctx = Context()
+    assert ctx.run("find", query="list", reads_only=value)["dispatched"] is False
+    assert not ctx.calls
+
+
+def test_hints_and_read_sounding_names_do_not_grant_access():
+    ctx = Context(
+        {"items": [{"path": PATH, "annotations": {"readOnlyHint": True}, "signature": "list()"}]}
+    )
+    assert not ctx.run("find", query="list", reads_only=True)["items"]
+    assert not ctx.run("describe", namespace="example", path=PATH)["read_enabled"]
+    assert ctx.run("find", query="list")["items"][0]["path"] == PATH
