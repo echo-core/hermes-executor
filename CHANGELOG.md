@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add profile-scoped desktop connection settings, native OAuth controls and a read path editor.
+
+## 0.6 preview
+
 - Filter live searches to the profile's reviewed reads while preserving pagination.
 
 ## 0.5 preview

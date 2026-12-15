@@ -24,6 +24,30 @@ For a helper-only session, keep the native connection configured and omit
 its model-facing toolset. Verify the actual visible tools before use. Native
 resume requires a surface with that capability.
 
+## Settings
+
+Open Settings → Plugins → Executor on Hermes Desktop or Webapp. Confirm
+the connection and profile shown on the page before acting. The agent
+plugin and its desktop entry should be installed together. An Electron
+client on another machine needs its own desktop copy of the same version.
+
+- An administrator-pinned URL is displayed read-only. If the policy cannot
+  be checked, the page blocks edits. A new standalone connection accepts
+  an HTTPS URL without credentials, query parameters or fragments.
+- Save and connect adds a native server named `executor` with the OAuth
+  scope `mcp offline_access`. Hermes handles sign-in and reconnection.
+  Use Open Connectors to edit an existing endpoint. The plugin never removes
+  a server or moves credentials to another URL.
+- Saved credentials indicate a prior sign-in. Test connection checks that
+  the server responds and exposes the expected tools. It runs no app action.
+- Under Agent settings verify the target agent and edit Approved read paths
+  as a JSON array of exact paths. The separate server grant below is still
+  required. The UI never grants itself MCP access.
+
+The desktop entry uses the installed 1.0.4 SDK. For an offline component test
+with Hermes Desktop dependencies installed, run
+`HERMES_DESKTOP_DIR=/path/to/hermes-agent/apps/desktop node --test tests/settings.test.mjs`.
+
 ## Development install
 
 Target Hermes 1.0.4. Use an owner account with a working OAuth MCP server

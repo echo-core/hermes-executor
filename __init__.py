@@ -302,7 +302,46 @@ def _bind(ctx, operation, required, fields, key):
     return run
 
 
+def _connection_policy(ctx):
+    # Only disclose policy. All server and OAuth writes go through native Hermes controls.
+    from hermes_cli.config import load_config_readonly, managed_scope
+    from hermes_cli.config_backend import get_config_backend
+
+    if not get_config_backend().honors_managed_config():
+        return {"policy": "unknown"}
+    managed = managed_scope.load_managed_config(strict=True)
+    if not isinstance(managed, dict):
+        return {"policy": "unknown"}
+    pinned = managed.get("mcp_servers", {}).get("executor", {})
+    cfg = load_config_readonly()
+    entry = cfg.get("plugins", {}).get("entries", {}).get("executor", {})
+    grant = entry.get("mcp_allowlist", [])
+    reads = ctx.get_config("read_paths", default=[])
+    return {
+        "policy": "managed" if "url" in pinned else "user",
+        "granted": isinstance(grant, list) and "executor" in grant,
+        "read_count": len(
+            {p for p in reads if isinstance(p, str) and p.startswith("tools.") and "*" not in p}
+        )
+        if isinstance(reads, list)
+        else 0,
+    }
+
+
+def _policy_rpc(ctx):
+    def policy(params, **kwargs):
+        try:
+            return _connection_policy(ctx)
+        except Exception:
+            # Never forward config errors or their contents through plugin RPC.
+            return {"policy": "unknown"}
+
+    return policy
+
+
 def register(ctx):
+    if hasattr(ctx, "register_rpc"):
+        ctx.register_rpc("connection.policy", _policy_rpc(ctx))
     key = secrets.token_bytes(32)
     ctx.register_skill("routing", Path(__file__).parent / "skills/routing/SKILL.md")
     for name, (operation, description, required, fields) in TOOLS.items():

@@ -16,6 +16,17 @@ Executor validates action-specific fields. The helper checks both result
 levels and preserves pending requests for native resume. It cannot determine
 whether a configured path is safe to read. The operator owns that review.
 
+## Connection settings
+
+The agent registers a read-only policy RPC scoped by Hermes. It returns
+the URL lock state, whether the plugin has an MCP grant and the reviewed
+path count. It returns no URL, credentials or raw configuration. Unsupported
+configuration backends and policy errors fail closed. The desktop page reads
+server summaries and uses native add and test RPCs. Hermes rejects duplicate
+names. The profile selection includes the connection ID. Switching routes
+remounts the form and cancels pending OAuth work. The separate built-in
+Agent settings form uses Hermes's settings scope selector.
+
 ## Read discovery
 
 Generic MCP annotations describe the discovery and dispatch tools. They

@@ -328,3 +328,36 @@ def test_hints_and_read_sounding_names_do_not_grant_access():
     assert not ctx.run("find", query="list", reads_only=True)["items"]
     assert not ctx.run("describe", namespace="example", path=PATH)["read_enabled"]
     assert ctx.run("find", query="list")["items"][0]["path"] == PATH
+
+
+@pytest.mark.parametrize("managed", [True, False])
+def test_policy_scoped_flags(monkeypatch, managed):
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    cfg = ModuleType("hermes_cli.config")
+    managed_doc = {"mcp_servers": {"executor": {"url": "managed-url"}}} if managed else {}
+    cfg.managed_scope = SimpleNamespace(load_managed_config=lambda *, strict: managed_doc)
+    cfg.load_config_readonly = lambda: {
+        "plugins": {"entries": {"executor": {"mcp_allowlist": ["executor"]}}},
+        "mcp_servers": {"executor": {"url": "user-url"}},
+    }
+    backend = ModuleType("hermes_cli.config_backend")
+    backend.get_config_backend = lambda: SimpleNamespace(honors_managed_config=lambda: True)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", cfg)
+    monkeypatch.setitem(sys.modules, "hermes_cli.config_backend", backend)
+
+    class RpcContext(Context):
+        def register_rpc(self, name, handler):
+            assert name == "connection.policy"
+            self.policy = handler
+
+    ctx = RpcContext()
+    ctx.allowed = [PATH, PATH, "tools.other.*"]
+    assert ctx.policy({"profile": "other"}) == {
+        "policy": "managed" if managed else "user",
+        "granted": True,
+        "read_count": 1,
+    }
+    cfg.managed_scope.load_managed_config = lambda **kw: 1 / 0
+    assert ctx.policy({}) == {"policy": "unknown"}
