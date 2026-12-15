@@ -50,7 +50,7 @@ def test_registration_and_skill():
     example = json.loads(body.split("```json\n")[1].split("```")[0])
     (call,) = example["calls"]
     ctx.tools[call["name"]]["handler"](call["arguments"])
-    assert ctx.calls == [("executor", "search", {"query": "list folders"})]
+    assert ctx.calls == [("executor", "search", {"namespace": "example", "query": "list folders"})]
 
 
 def test_search_and_pagination():
@@ -118,3 +118,13 @@ def test_no_replay_or_raw_errors(reply):
     ctx.reply = reply
     msg = ctx.run("find", query="read")["error"]
     assert "private" not in msg and len(ctx.calls) == 1
+
+
+def test_same_action_different_app():
+    path = "tools.first.read"
+    ctx = Context({"items": [{"path": path, "signature": "read()"}]})
+    assert "namespace" in ctx.run("find", query="read")["hint"]
+    assert "error" in ctx.run("describe", path=path, namespace="second")
+    assert len(ctx.calls) == 1
+    assert ctx.run("describe", path=path, namespace="first")["items"][0]["path"] == path
+    assert ctx.calls[-1] == ("executor", "describe", {"paths": [path]})

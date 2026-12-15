@@ -6,8 +6,8 @@ the `executor:routing` skill and the `executor_discovery` toolset.
 
 | Tool | Inputs |
 | --- | --- |
-| `executor_find` | Search words in `query`. Optionally narrow by `namespace`, set `limit` or pass the returned `next` fields. |
-| `executor_describe` | One exact `path` from search. Returns the full live signature. |
+| `executor_find` | Search words in `query`. For a named app set its `namespace`, set `limit` or pass the returned `next` fields. |
+| `executor_describe` | One exact `path` from search. Pass the same `namespace` to reject cross-app paths before fetching the live signature. |
 | `executor_guidance` | An `app` slug lists guidance. Add a skill `name` to read it. |
 
 ## Development install

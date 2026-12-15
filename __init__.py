@@ -7,11 +7,14 @@ TEXT = {"type": "string", "minLength": 1}
 TOOLS = {
     "executor_find": (
         "search",
-        "Search inside Executor for connected apps and actions. Use words like 'get my drive'. Pass next unchanged to continue.",
+        "Search inside Executor for connected apps and actions. For a named app set namespace to its slug and query to action words. Pass next unchanged to continue.",
         "query",
         {
             "query": TEXT,
-            "namespace": {**TEXT, "description": "Optional app slug from discovery."},
+            "namespace": {
+                **TEXT,
+                "description": "App slug. Set this whenever the user names a specific app.",
+            },
             "offset": {"type": "integer", "minimum": 0},
             "limit": {"type": "integer", "minimum": 1},
         },
@@ -20,7 +23,13 @@ TOOLS = {
         "describe",
         "Get the exact live input and output signature for one action path returned by executor_find.",
         "path",
-        {"path": TEXT},
+        {
+            "path": TEXT,
+            "namespace": {
+                **TEXT,
+                "description": "Expected app slug. Pass the same namespace used for search.",
+            },
+        },
     ),
     "executor_guidance": (
         "skills",
@@ -44,6 +53,11 @@ def _arguments(args, required, fields):
         elif not isinstance(value, str) or not value.strip():
             raise ValueError(f"{field} must be a nonempty string.")
     if required == "path":
+        namespace = args.get("namespace")
+        if namespace and not args["path"].startswith(f"tools.{namespace}."):
+            raise ValueError(
+                "Path does not match the requested app. Search again with its namespace."
+            )
         return {"paths": [args["path"]]}
     return dict(args)
 
@@ -95,6 +109,8 @@ def _bind(ctx, operation, required, fields):
         if data.get("error") or data.get("ok") is False:
             return _failure(data)
         if operation == "describe":
+            if not isinstance(data.get("items"), list):
+                return _error("No exact signature. Check the path with executor_find.")
             matches = [
                 item
                 for item in data.get("items") or []
@@ -105,6 +121,11 @@ def _bind(ctx, operation, required, fields):
         if operation == "search":
             if not isinstance(data.get("items"), list):
                 return _error("Missing Executor search results. Check the native schema.")
+            if "namespace" not in params and data["items"]:
+                data["hint"] = (
+                    "These matches span the connected catalog. For a named app, search again "
+                    "with its namespace before choosing any path. Other apps can expose the same action."
+                )
             if data.get("unavailableApps"):
                 data["warning"] = "Some apps are unavailable. Results may be incomplete."
             elif not data["items"]:
