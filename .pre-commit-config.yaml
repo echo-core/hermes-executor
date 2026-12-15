@@ -45,13 +45,13 @@ repos:
     hooks:
       - id: uv-lock
         name: check uv lockfile
-        entry: uv lock --check --offline
+        entry: uv lock --project dev --check --offline
         language: system
-        files: '^(pyproject\.toml|uv\.lock|\.python-version)$'
+        files: '^(dev/pyproject\.toml|dev/uv\.lock|\.python-version)$'
         pass_filenames: false
       - id: pytest
         name: offline contract tests
-        entry: uv run --locked --offline python -m pytest -q tests
+        entry: uv run --project dev --locked --offline python -m pytest -q tests
         language: system
         pass_filenames: false
         always_run: true

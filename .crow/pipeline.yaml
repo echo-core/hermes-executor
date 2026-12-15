@@ -13,5 +13,5 @@ steps:
     commands:
       - apt-get update
       - apt-get install -y --no-install-recommends git
-      - uv sync --locked
-      - uv run --locked --offline prek run --all-files --stage manual
+      - uv sync --project dev --locked
+      - uv run --project dev --locked --offline prek run --all-files --stage manual
