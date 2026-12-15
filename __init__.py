@@ -1,4 +1,4 @@
-"""Profile-local discovery and single-action reads through the public Hermes plugin context."""
+"""Profile-local discovery and single actions through the public Hermes plugin context."""
 
 import hmac
 import json
@@ -27,7 +27,7 @@ TOOLS = {
     ),
     "executor_find": (
         "search",
-        "Search inside Executor for connected apps and actions. Set namespace to the app slug and query to action words. For reads set reads_only to true to see only profile-approved matches on each page. Pass next unchanged to continue.",
+        "Search inside Executor for connected apps and actions. Set namespace to the app slug and query to action words. Check mode. Only set reads_only for restricted reads. Pass next unchanged to continue.",
         "query",
         {
             "query": TEXT,
@@ -45,7 +45,7 @@ TOOLS = {
     ),
     "executor_describe": (
         "describe",
-        "Describe one exact path from executor_find. Use its live signature before reading.",
+        "Describe one exact path from executor_find. Use its live signature and returned next_tool. A matching signature never grants user consent.",
         "path",
         {
             "path": TEXT,
@@ -114,92 +114,116 @@ def _matches(namespace, path):
     )
 
 
-def _read_enabled(ctx, path):
+def _mode(ctx):
+    mode = ctx.get_config("mode", default="restricted")
+    return mode if mode in ("restricted", "native", "discovery") else "discovery"
+
+
+def _call_enabled(ctx, path, mode):
+    if not isinstance(path, str) or not path.startswith("tools.") or "*" in path:
+        return False
+    if mode == "native":
+        return True
+    if mode != "restricted":
+        return False
     allowed = ctx.get_config("read_paths", default=[])
-    return (
-        isinstance(allowed, list)
-        and isinstance(path, str)
-        and path.startswith("tools.")
-        and "*" not in path
-        and path in allowed
-    )
+    return isinstance(allowed, list) and path in allowed
 
 
-def _read_args(ctx, args):
+def _call_args(ctx, args, mode, ref_field):
     if (
         not isinstance(args, dict)
-        or set(args) != {"namespace", "path", "read_ref", "input"}
-        or not isinstance(args.get("read_ref"), str)
-        or not args["read_ref"].isascii()
+        or set(args) != {"namespace", "path", ref_field, "input"}
+        or not isinstance(args.get(ref_field), str)
+        or not args[ref_field].isascii()
         or not isinstance(args.get("input"), dict)
     ):
         raise ValueError(
-            "Use namespace, path, read_ref from executor_describe and the complete input object."
+            f"Use namespace, path, {ref_field} from executor_describe and the complete input object."
         )
     if not _matches(args["namespace"], args["path"]):
         raise ValueError("Use the requested app namespace and its exact action path.")
-    if not _read_enabled(ctx, args["path"]):
+    if _mode(ctx) != mode or not _call_enabled(ctx, args["path"], mode):
         raise ValueError(
-            "This path is not enabled for reads in this profile. Stop and check the app and profile policy."
+            "Action disabled or mode changed. Check the profile policy. Do not bypass it."
         )
     return {"calls": {"path": args["path"], "input": args["input"]}}
 
 
-def _read_result(data):
-    # Keep paused operations intact. Only the native resume flow may continue them.
-    if data.get("status") != "completed":
-        if data.get("status") in {
-            "approval-required",
-            "input-required",
-            "pending",
-            "paused",
-        } or data.get("requestId"):
-            return json.dumps(
-                {
-                    "pending": data,
-                    "instruction": "Stop. Present the request to the user. Never repeat the call.",
-                }
-            )
-        return _error(
-            "Executor did not confirm completion. Check the original request. Do not replay."
+def _uncertain(reason):
+    return json.dumps(
+        {"error": reason + " Check the original operation. Do not replay.", "retryable": False}
+    )
+
+
+def _action_result(data, path):
+    status = data.get("status")
+    if (
+        status in ("approval-required", "input-required", "pending", "paused")
+        and isinstance(data.get("requestId"), str)
+        and data["requestId"].strip()
+    ):
+        return json.dumps(
+            {
+                "pending": data,
+                "retryable": False,
+                "instruction": "Stop. Show the operation and request to the user. Wait for their decision. Use native resume with the original requestId in this session. Follow its live schema. Never repeat the call.",
+            }
         )
+    if status == "busy":
+        return _uncertain("A resume is in progress. Wait for its result.")
+    if status == "unavailable":
+        return _uncertain("The original request is unavailable. Inspect its status.")
+    if status != "completed" or data.get("error") or data.get("ok") is False:
+        return _uncertain("Executor did not confirm completion.")
     outer = data.get("execution")
     inner = outer.get("value") if isinstance(outer, dict) and outer.get("ok") is True else None
-    if not isinstance(inner, dict) or inner.get("ok") is not True or "value" not in inner:
-        return _error(
-            "Executor did not confirm a successful read. Inspect the signature and permissions. Do not replay."
-        )
+    if (
+        not isinstance(inner, dict)
+        or inner.get("ok") is not True
+        or "value" not in inner
+        or inner.get("path", path) != path
+        or inner.get("error")
+        or outer.get("error")
+    ):
+        return _uncertain("Executor did not confirm a successful action.")
     return json.dumps(
         {"ok": True, "value": inner["value"], "unavailableApps": data.get("unavailableApps", [])},
         ensure_ascii=False,
     )
 
 
-def _bind(ctx, operation, required, fields, key):
+def _bind(ctx, operation, required, fields, key, registered_mode):
     def describe(args):
         fields = TOOLS["executor_describe"][3]
         return json.loads(
-            _bind(ctx, "describe", "path", fields, key)(
+            _bind(ctx, "describe", "path", fields, key, registered_mode)(
                 {"namespace": args["namespace"], "path": args["path"]}
             )
         )
 
     def run(args, **kwargs):
+        mode = _mode(ctx)
+        ref_field = "action_ref" if mode == "native" else "read_ref"
         try:
+            if operation == "call" and mode != registered_mode:
+                raise ValueError("Mode changed. Reload the plugin and describe again.")
             params = (
-                _read_args(ctx, args) if operation == "call" else _arguments(args, required, fields)
+                _call_args(ctx, args, mode, ref_field)
+                if operation == "call"
+                else _arguments(args, required, fields)
             )
             reads_only = operation == "search" and params.pop("reads_only", False)
             if operation == "call":
                 live = describe(args)
-                if not live.get("read_enabled") or not hmac.compare_digest(
-                    args["read_ref"], live.get("read_ref", "")
+                if not live.get("call_enabled") or not hmac.compare_digest(
+                    args[ref_field], live.get(ref_field, "")
                 ):
                     raise ValueError(
                         live.get("error")
-                        or "Signature or access changed. Run executor_describe again before reading."
+                        or "Signature or access changed. Run executor_describe again before calling."
                     )
-                params = _read_args(ctx, args)
+                params = _call_args(ctx, args, mode, ref_field)
         except ValueError as exc:
             return json.dumps({"error": str(exc), "dispatched": False, "expected": list(fields)})
         try:
@@ -208,10 +232,14 @@ def _bind(ctx, operation, required, fields, key):
             return _error(
                 "Plugin access to Executor is disabled. Check plugins.entries.executor.mcp_allowlist."
             )
-        except TimeoutError:
-            return _failure("timeout")
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (TimeoutError, OSError, RuntimeError, ValueError) as exc:
+            if operation == "call":
+                return _uncertain("Executor transport failed. The action may have run.")
             return _failure(exc)
+        if operation == "call" and (
+            not isinstance(reply, dict) or reply.get("ok") is not True or reply.get("truncated")
+        ):
+            return _uncertain("Incomplete Executor response. The action may have run.")
         if not isinstance(reply, dict) or reply.get("ok") is not True:
             return _failure(reply)
         if reply.get("truncated"):
@@ -224,9 +252,11 @@ def _bind(ctx, operation, required, fields, key):
                 if operation == "skills" and data.strip():
                     return json.dumps({"guidance": data})
         if not isinstance(data, dict):
+            if operation == "call":
+                return _uncertain("Invalid Executor response.")
             return _error("Unexpected Executor response. Check the native tool schema.")
         if operation == "call":
-            return _read_result(data)
+            return _action_result(data, args["path"])
         if data.get("error") or data.get("ok") is False:
             return _failure(data)
         if operation == "describe":
@@ -243,15 +273,23 @@ def _bind(ctx, operation, required, fields, key):
                 or not matches[0]["signature"].strip()
             ):
                 return _error("No exact signature. Use executor_find and copy a returned path.")
+            data = dict(data)
+            data.pop("action_ref", None)
             data.pop("read_ref", None)
             data.pop("next_tool", None)
-            data["read_enabled"] = _read_enabled(ctx, args["path"])
-            if data["read_enabled"]:
+            data["mode"] = mode
+            data["call_enabled"] = mode == registered_mode and _call_enabled(
+                ctx, args["path"], mode
+            )
+            data["read_enabled"] = mode == "restricted" and data["call_enabled"]
+            if mode != registered_mode:
+                data["hint"] = "Mode changed. Reload the plugin before dispatch."
+            if data["call_enabled"]:
                 payload = json.dumps(
-                    [args["namespace"], args["path"], matches[0]["signature"]]
+                    [mode, args["namespace"], args["path"], matches[0]["signature"]]
                 ).encode()
                 ref = hmac.digest(key, payload, "sha256").hex()[:16]
-                data = {"read_ref": ref, "next_tool": "executor_call", **data}
+                data = {ref_field: ref, "next_tool": "executor_call", **data}
         if operation == "search":
             if not isinstance(data.get("items"), list):
                 return _error("Missing Executor search results. Check the native schema.")
@@ -260,14 +298,20 @@ def _bind(ctx, operation, required, fields, key):
             data["items"] = [
                 dict(item) if isinstance(item, dict) else item for item in data["items"]
             ]
+            data["mode"] = mode
             enabled = []
             for item in data["items"]:
                 if not isinstance(item, dict):
                     continue
                 path = item.get("path")
                 namespace = params.get("namespace")
-                item["read_enabled"] = _read_enabled(ctx, path) and (
-                    not namespace or _matches(namespace, path)
+                item.pop("read_ref", None)
+                item.pop("action_ref", None)
+                item.pop("call_enabled", None)
+                item["read_enabled"] = (
+                    mode == registered_mode == "restricted"
+                    and _call_enabled(ctx, path, mode)
+                    and (not namespace or _matches(namespace, path))
                 )
                 if item["read_enabled"] and path not in enabled:
                     enabled.append(path)
@@ -289,7 +333,11 @@ def _bind(ctx, operation, required, fields, key):
                 )
             if data.get("unavailableApps"):
                 data["warning"] = "Some apps are unavailable. Results may be incomplete."
-            if reads_only and not data["items"]:
+            if reads_only and mode != "restricted":
+                data["hint"] = (
+                    "No reviewed read filter in this mode. Search without reads_only. Verify the action before use."
+                )
+            elif reads_only and not data["items"]:
                 data["hint"] = (
                     "No approved reads on this page. Follow next."
                     if data.get("next")
@@ -319,6 +367,7 @@ def _connection_policy(ctx):
     reads = ctx.get_config("read_paths", default=[])
     return {
         "policy": "managed" if "url" in pinned else "user",
+        "mode": _mode(ctx),
         "granted": isinstance(grant, list) and "executor" in grant,
         "read_count": len(
             {p for p in reads if isinstance(p, str) and p.startswith("tools.") and "*" not in p}
@@ -340,11 +389,22 @@ def _policy_rpc(ctx):
 
 
 def register(ctx):
+    registered_mode = _mode(ctx)
     if hasattr(ctx, "register_rpc"):
         ctx.register_rpc("connection.policy", _policy_rpc(ctx))
     key = secrets.token_bytes(32)
     ctx.register_skill("routing", Path(__file__).parent / "skills/routing/SKILL.md")
     for name, (operation, description, required, fields) in TOOLS.items():
+        toolset = "executor_discovery"
+        if operation == "call":
+            if registered_mode == "discovery":
+                continue
+            toolset = "executor_reads"
+            if registered_mode == "native":
+                toolset = "executor_actions"
+                fields = dict(fields)
+                fields["action_ref"] = fields.pop("read_ref")
+                description = "Run one user-authorized action. Writes may execute immediately. Copy namespace, path and action_ref from executor_describe. Never replay a paused or uncertain call."
         schema = {
             "name": name,
             "description": description,
@@ -357,7 +417,7 @@ def register(ctx):
         }
         ctx.register_tool(
             name=name,
-            toolset="executor_reads" if operation == "call" else "executor_discovery",
+            toolset=toolset,
             schema=schema,
-            handler=_bind(ctx, operation, required, fields, key),
+            handler=_bind(ctx, operation, required, fields, key, registered_mode),
         )

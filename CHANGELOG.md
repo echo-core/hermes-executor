@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.8 preview
+
+- Choose Native, Restricted or Discovery once per profile. Keep Restricted on upgrades.
+- Recheck live signatures and mode before dispatch. Preserve pending requests for human review.
+
+## 0.7 preview
 
 - Add profile-scoped desktop connection settings, native OAuth controls and a read path editor.
 

@@ -28,6 +28,7 @@ async function inspect(route) {
     managed: policy.policy === 'managed',
     granted: policy.granted,
     count: policy.read_count,
+    mode: policy.mode,
     exists: Boolean(server),
     ready: Boolean(url && server?.source === 'config' && server.enabled && server.auth === 'oauth'),
     signedIn: server?.oauth_tokens_present === true,
@@ -108,7 +109,7 @@ function Connection({ route }) {
     } catch {
       if (cancelled()) return
       if (action === 'Refresh') setInfo(null)
-      setMessage(action === 'Refresh' ? 'Could not load policy. Check that Executor v0.7 is enabled on this profile.' :
+      setMessage(action === 'Refresh' ? 'Could not load policy. Check that Executor v0.8 is enabled on this profile.' :
         'Could not complete the request. Refresh to check the current connection before retrying.')
     } finally {
       if (!cancelled()) setBusy('')
@@ -140,8 +141,10 @@ function Connection({ route }) {
       info?.exists && button('Open Connectors', () => connector(route), !!busy)),
     el('div', { role: 'status', style: note }, busy ? busy + '…' : message),
     info && el('div', { style: { ...note, borderTop: line, paddingTop: 12 } },
-      info.granted ? 'Approved read paths · ' + info.count + '. Manage exact paths under Agent settings for this profile.' :
-      'Plugin access is off. The profile owner must grant executor in the plugin MCP allowlist.'))
+      !info.granted ? 'Plugin access is off. The profile owner must grant executor in the plugin MCP allowlist.' :
+      info.mode === 'native' ? 'Native · Executor controls access. Writes may run immediately.' :
+      info.mode === 'discovery' ? 'Discovery only · The plugin cannot run actions.' :
+      'Restricted · ' + info.count + ' approved read paths. Change mode under Agent settings.'))
 }
 
 function Settings() {

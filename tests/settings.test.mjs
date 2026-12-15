@@ -28,7 +28,7 @@ globalThis.sdk = {
     profileRoutes: async () => [route, other],
     requestProfile: async (r, method, args) => {
       calls.push({ r, method, args })
-      if (method === 'plugin.executor.connection.policy') return { policy, granted: true, read_count: 3 }
+      if (method === 'plugin.executor.connection.policy') return { policy, mode: server?.actionMode, granted: true, read_count: 3 }
       if (method === 'mcp.servers.list') return { servers: server ? [server] : [] }
       if (method === 'mcp.servers.add') {
         assert.equal(server, null)
@@ -114,3 +114,11 @@ test('switching connections discards drafts and routes requests separately', asy
   assert.equal(input().value, '')
   assert.equal(calls.at(-1).r, other)
 })
+
+for (const [actionMode, warning] of [['native', /Writes may run immediately/], ['discovery', /cannot run actions/]]) {
+  test(actionMode + ' action policy', async () => {
+    await mount('managed', { ...existing, actionMode })
+    assert.match(document.body.textContent, warning)
+    assert.ok(input().readOnly)
+  })
+}

@@ -10,7 +10,8 @@ register = runpy.run_path(str(ROOT / "__init__.py"))["register"]
 
 
 class Context:
-    def __init__(self, result=None):
+    def __init__(self, result=None, mode="restricted"):
+        self.mode = mode
         self.allowed = []
         self.tools = {}
         self.calls = []
@@ -18,6 +19,8 @@ class Context:
         register(self)
 
     def get_config(self, key, default=None):
+        if key == "mode":
+            return self.mode
         assert key == "read_paths"
         return self.allowed
 
@@ -148,7 +151,8 @@ PATH = "tools.example.list"
 def prepare(ctx):
     saved = ctx.reply
     ctx.reply = {"ok": True, "result": {"items": [{"path": PATH, "signature": "list()"}]}}
-    ref = ctx.run("describe", namespace="example", path=PATH)["read_ref"]
+    field = "action_ref" if ctx.mode == "native" else "read_ref"
+    ref = ctx.run("describe", namespace="example", path=PATH)[field]
     describe = ctx.reply
     original = ctx.call_mcp
 
@@ -157,7 +161,7 @@ def prepare(ctx):
         return original(server, op, params)
 
     ctx.call_mcp = invoke
-    return {"namespace": "example", "path": PATH, "read_ref": ref, "input": {}}
+    return {"namespace": "example", "path": PATH, field: ref, "input": {}}
 
 
 def test_single_read_and_revocation():
@@ -358,6 +362,88 @@ def test_policy_scoped_flags(monkeypatch, managed):
         "policy": "managed" if managed else "user",
         "granted": True,
         "read_count": 1,
+        "mode": "restricted",
     }
     cfg.managed_scope.load_managed_config = lambda **kw: 1 / 0
     assert ctx.policy({}) == {"policy": "unknown"}
+
+
+def test_native_without_list():
+    ctx = Context(
+        {
+            "status": "completed",
+            "execution": {"ok": True, "value": {"ok": True, "path": PATH, "value": 42}},
+        },
+        mode="native",
+    )
+    args = prepare(ctx)
+    tool = ctx.tools["executor_call"]
+    assert tool["toolset"] == "executor_actions"
+    assert set(tool["schema"]["parameters"]["required"]) == set(args)
+    assert "action_ref" in args and "read_ref" not in args
+    assert ctx.run("call", **args, server="other")["dispatched"] is False
+    assert ctx.run("call", **args)["value"] == 42
+    assert [a[1] for a in ctx.calls] == ["describe", "describe", "call"]
+    assert ctx.calls[-1] == ("executor", "call", {"calls": {"path": PATH, "input": {}}})
+    ctx.mode = "restricted"
+    assert ctx.run("call", **args)["dispatched"] is False
+    assert len(ctx.calls) == 3
+
+
+@pytest.mark.parametrize("mode", ["discovery", "unknown", None, []])
+def test_no_action_helper(mode):
+    ctx = Context(
+        {
+            "items": [{"path": PATH, "signature": "list()"}],
+            "action_ref": "fake",
+            "read_ref": "fake",
+            "call_enabled": True,
+        },
+        mode=mode,
+    )
+    ctx.allowed = [PATH]
+    assert "executor_call" not in ctx.tools
+    out = ctx.run("describe", namespace="example", path=PATH)
+    assert not out["call_enabled"] and not out["read_enabled"]
+    assert "read_ref" not in out and "action_ref" not in out
+
+
+def test_native_cannot_claim_reviewed_reads():
+    ctx = Context({"items": [{"path": PATH, "signature": "list()"}]}, mode="native")
+    ctx.allowed = [PATH]
+    assert not ctx.run("find", query="list", reads_only=True)["items"]
+    out = ctx.run("describe", namespace="example", path=PATH)
+    assert out["call_enabled"] and not out["read_enabled"] and "read_ref" not in out
+
+
+def test_changed_mode_during_recheck():
+    ctx = Context(mode="native")
+    args = prepare(ctx)
+    original = ctx.call_mcp
+
+    def change(*params):
+        ctx.mode = "discovery"
+        return original(*params)
+
+    ctx.call_mcp = change
+    assert ctx.run("call", **args)["dispatched"] is False
+    assert [a[1] for a in ctx.calls] == ["describe", "describe"]
+
+
+@pytest.mark.parametrize(
+    "status", ["approval-required", "input-required", "busy", "unavailable", "capacity-exceeded"]
+)
+def test_native_stop(status):
+    data = {
+        "status": status,
+        "requestId": "original",
+        "elicitation": {"url": "https://example.org/approve"},
+    }
+    ctx = Context(data, mode="native")
+    out = ctx.run("call", **prepare(ctx))
+    assert out["retryable"] is False
+    if status.endswith("-required"):
+        assert out["pending"] == data
+    else:
+        assert "pending" not in out and "error" in out
+    assert [a[1] for a in ctx.calls] == ["describe", "describe", "call"]
