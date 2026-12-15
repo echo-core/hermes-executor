@@ -1,5 +1,5 @@
 name: executor
-version: 0.10.0-dev.5
+version: 0.10.0
 kind: standalone
 author: echo-core
 homepage: https://github.com/echo-core/hermes-executor
