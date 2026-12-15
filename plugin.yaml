@@ -1,0 +1,13 @@
+name: executor
+version: 0.10.0-dev.5
+kind: standalone
+author: echo-core
+homepage: https://github.com/echo-core/hermes-executor
+description: Find connected apps, inspect live action signatures and route authorized actions through the current profile's Executor MCP connection.
+provides_tools:
+  - executor_find
+  - executor_describe
+  - executor_guidance
+  - executor_call
+provides_hooks:
+  - on_session_end
