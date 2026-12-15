@@ -13,6 +13,4 @@ uv run --project dev --locked --offline python -m pytest -q
 ```
 
 Keep remote hooks pinned to full commit IDs. Tests use no live accounts or
-provider APIs. To check the package with a local Hermes checkout, run
-`python tests/native_loader.py` with that checkout on PYTHONPATH and its
-Python dependencies available.
+provider APIs. Keep development dependencies under dev/.

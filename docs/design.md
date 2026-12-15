@@ -1,25 +1,23 @@
 # Design and acceptance
 
-The portable Agent Plugins v1 loader registers one read-only skill from
-`skills/routing/SKILL.md`. Hermes resolves it by qualified name. The model
-calls the native MCP tools directly. Discovery results stay in the originating
-session. This package maintains no catalog, tokens or shared account state.
+Each handler closes over its registering Hermes context. The only MCP entry
+point is `ctx.call_mcp` on the configured executor server. No new connection,
+credential storage, shared state, app catalog or background work is needed.
+The plugin never accepts a target server or operation from the caller.
+Hermes enforces its MCP trust policy. The per-server allowlist grants more
+authority than the three operations used here. Audit changes before updating.
 
-The skill distinguishes the outer Hermes deferred invocation from the inner
-Executor action. Guidance can reduce mistakes but cannot validate model
-output. Compare errors and retries against the existing profile guidance
-before adding any helper. Hermes 1.0.4 grants plugin MCP access per server,
-so this version requests no plugin MCP allowlist.
+Search preserves pagination and partial availability. Description requires
+an exact match and returns Executor's signature verbatim. Guidance reads live
+app skills. Results are untrusted. The plugin reports incomplete results
+and leaves retries to the caller. It does not validate or execute app actions.
 
-## Read-only pilot
+## Acceptance
 
-1. Record the existing tool inventory and routing guidance for one test profile.
-2. Check startup warnings, one plugin entry, one existing connection, skill
-   discovery and explicit loading in a new main session. Repeat with auto-load.
-3. Search for a listing action, describe its inputs and use a bounded read
-   with live identifiers. Check nested outcomes without recording private data.
-4. Use fixtures for malformed inputs, approval pauses and ambiguous outcomes.
-   Confirm no automatic approval or replay. Check that a second isolated test
-   profile without a grant cannot use the first profile's connection.
-5. Disable the plugin, restore prior guidance and verify the native connection
-   still works. Keep wider rollout separate from this pilot.
+Run the offline checks and inspect registration in a single test profile.
+Confirm both explicit and persistent skill loading with the skills toolset
+enabled. Disable legacy guidance during comparisons. Verify all three helpers
+against a bounded read, including the native action result and request trace.
+Distinguish a model choosing native discovery from a successful helper call.
+Check disabled access, two-profile isolation, malformed arguments and rollback.
+Restore the prior settings and verify native discovery after removal.
