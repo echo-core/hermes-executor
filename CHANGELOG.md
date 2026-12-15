@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Require matching app namespaces and verify live read references before dispatch.
+
+## 0.4 preview
+
 - Highlight permitted reads on each search page and clarify direct calls and dependent IDs.
 
 ## 0.3 preview

@@ -16,6 +16,18 @@ Executor validates action-specific fields. The helper checks both result
 levels and preserves pending requests for native resume. It cannot determine
 whether a configured path is safe to read. The operator owns that review.
 
+## Read references
+
+Describe requires an app namespace matching the exact path. For enabled
+reads a short keyed digest binds both fields and the live signature to
+the current plugin registration. The key stays in memory. Before a read
+the plugin describes the action again, compares the reference and checks
+the allowlist again. This costs one additional MCP description per read.
+A reference can repeat across chats in that registration. It conveys no
+authorization and does not prove the model understood the signature.
+The caller supplies the namespace. The plugin cannot infer user intent
+when both namespace and path specify the wrong allowed app.
+
 ## Tool visibility
 
 Hermes 1.0.4 defers plugin tools by default. Its public register_tool has no

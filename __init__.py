@@ -1,15 +1,22 @@
 """Profile-local discovery and single-action reads through the public Hermes plugin context."""
 
+import hmac
 import json
+import secrets
 from pathlib import Path
 
 TEXT = {"type": "string", "minLength": 1}
 TOOLS = {
     "executor_call": (
         "call",
-        "Read one allowed action. Supply path and input directly. Copy the complete input object from the live signature, including any accountId. Never batch or replay.",
+        "Read once. First use executor_describe. Copy namespace, path and read_ref exactly. Supply the full input including any required accountId.",
         "path",
         {
+            "namespace": {**TEXT, "description": "Requested app slug."},
+            "read_ref": {
+                **TEXT,
+                "description": "Copy from executor_describe for this exact action.",
+            },
             "path": {**TEXT, "description": "Exact action path from executor_describe."},
             "input": {
                 "type": "object",
@@ -67,7 +74,7 @@ def _arguments(args, required, fields):
             raise ValueError(f"{field} must be a nonempty string.")
     if required == "path":
         namespace = args.get("namespace")
-        if namespace and not args["path"].startswith(f"tools.{namespace}."):
+        if not _matches(namespace, args["path"]):
             raise ValueError(
                 "Path does not match the requested app. Search again with its namespace."
             )
@@ -90,6 +97,16 @@ def _failure(error):
     return _error("Executor request failed. Check the active profile's connection and inputs.")
 
 
+def _matches(namespace, path):
+    return (
+        isinstance(namespace, str)
+        and bool(namespace.strip())
+        and "." not in namespace
+        and isinstance(path, str)
+        and path.startswith(f"tools.{namespace}.")
+    )
+
+
 def _read_enabled(ctx, path):
     allowed = ctx.get_config("read_paths", default=[])
     return (
@@ -104,12 +121,16 @@ def _read_enabled(ctx, path):
 def _read_args(ctx, args):
     if (
         not isinstance(args, dict)
-        or set(args) != {"path", "input"}
+        or set(args) != {"namespace", "path", "read_ref", "input"}
+        or not isinstance(args.get("read_ref"), str)
+        or not args["read_ref"].isascii()
         or not isinstance(args.get("input"), dict)
     ):
         raise ValueError(
-            'Expected {"path":"tools.app.action","input":{...}}. Use the complete object from executor_describe.'
+            "Use namespace, path, read_ref from executor_describe and the complete input object."
         )
+    if not _matches(args["namespace"], args["path"]):
+        raise ValueError("Use the requested app namespace and its exact action path.")
     if not _read_enabled(ctx, args["path"]):
         raise ValueError(
             "This path is not enabled for reads in this profile. Stop and check the app and profile policy."
@@ -147,12 +168,30 @@ def _read_result(data):
     )
 
 
-def _bind(ctx, operation, required, fields):
+def _bind(ctx, operation, required, fields, key):
+    def describe(args):
+        fields = TOOLS["executor_describe"][3]
+        return json.loads(
+            _bind(ctx, "describe", "path", fields, key)(
+                {"namespace": args["namespace"], "path": args["path"]}
+            )
+        )
+
     def run(args, **kwargs):
         try:
             params = (
                 _read_args(ctx, args) if operation == "call" else _arguments(args, required, fields)
             )
+            if operation == "call":
+                live = describe(args)
+                if not live.get("read_enabled") or not hmac.compare_digest(
+                    args["read_ref"], live.get("read_ref", "")
+                ):
+                    raise ValueError(
+                        live.get("error")
+                        or "Signature or access changed. Run executor_describe again before reading."
+                    )
+                params = _read_args(ctx, args)
         except ValueError as exc:
             return json.dumps({"error": str(exc), "dispatched": False, "expected": list(fields)})
         try:
@@ -190,11 +229,21 @@ def _bind(ctx, operation, required, fields):
                 for item in data.get("items") or []
                 if isinstance(item, dict) and item.get("path") == args["path"]
             ]
-            if not matches or not matches[0].get("signature"):
+            if (
+                len(matches) != 1
+                or not isinstance(matches[0].get("signature"), str)
+                or not matches[0]["signature"].strip()
+            ):
                 return _error("No exact signature. Use executor_find and copy a returned path.")
+            data.pop("read_ref", None)
+            data.pop("next_tool", None)
             data["read_enabled"] = _read_enabled(ctx, args["path"])
             if data["read_enabled"]:
-                data["next_tool"] = "executor_call"
+                payload = json.dumps(
+                    [args["namespace"], args["path"], matches[0]["signature"]]
+                ).encode()
+                ref = hmac.digest(key, payload, "sha256").hex()[:16]
+                data = {"read_ref": ref, "next_tool": "executor_call", **data}
         if operation == "search":
             if not isinstance(data.get("items"), list):
                 return _error("Missing Executor search results. Check the native schema.")
@@ -205,7 +254,7 @@ def _bind(ctx, operation, required, fields):
                 path = item.get("path")
                 namespace = params.get("namespace")
                 item["read_enabled"] = _read_enabled(ctx, path) and (
-                    not namespace or path.startswith(f"tools.{namespace}.")
+                    not namespace or _matches(namespace, path)
                 )
                 if item["read_enabled"] and path not in enabled:
                     enabled.append(path)
@@ -226,6 +275,7 @@ def _bind(ctx, operation, required, fields):
 
 
 def register(ctx):
+    key = secrets.token_bytes(32)
     ctx.register_skill("routing", Path(__file__).parent / "skills/routing/SKILL.md")
     for name, (operation, description, required, fields) in TOOLS.items():
         schema = {
@@ -234,7 +284,7 @@ def register(ctx):
             "parameters": {
                 "type": "object",
                 "properties": fields,
-                "required": ["path", "input"] if operation == "call" else [required],
+                "required": list(fields) if operation in {"describe", "call"} else [required],
                 "additionalProperties": False,
             },
         }
@@ -242,5 +292,5 @@ def register(ctx):
             name=name,
             toolset="executor_reads" if operation == "call" else "executor_discovery",
             schema=schema,
-            handler=_bind(ctx, operation, required, fields),
+            handler=_bind(ctx, operation, required, fields, key),
         )

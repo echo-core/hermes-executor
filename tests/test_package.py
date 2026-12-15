@@ -81,8 +81,8 @@ def test_description_and_isolation():
     path = "tools.test.read"
     item = {"path": path, "signature": "(input: {id: string}) => Result"}
     a.reply["structuredContent"] = {"items": [item]}
-    assert a.run("describe", path=path)["items"] == [item]
-    assert "error" in b.run("describe", path=path)
+    assert a.run("describe", namespace="test", path=path)["items"] == [item]
+    assert "error" in b.run("describe", namespace="test", path=path)
     assert "error" in a.run("describe", path="other")
     assert b.calls == [("executor", "describe", {"paths": [path]})]
 
@@ -145,19 +145,35 @@ def test_same_action_different_app():
 PATH = "tools.example.list"
 
 
+def prepare(ctx):
+    saved = ctx.reply
+    ctx.reply = {"ok": True, "result": {"items": [{"path": PATH, "signature": "list()"}]}}
+    ref = ctx.run("describe", namespace="example", path=PATH)["read_ref"]
+    describe = ctx.reply
+    original = ctx.call_mcp
+
+    def invoke(server, op, params):
+        ctx.reply = describe if op == "describe" else saved
+        return original(server, op, params)
+
+    ctx.call_mcp = invoke
+    return {"namespace": "example", "path": PATH, "read_ref": ref, "input": {}}
+
+
 def test_single_read_and_revocation():
     data = {"status": "completed", "execution": {"ok": True, "value": {"ok": True, "value": False}}}
     ctx = Context(data)
     second = Context(data)
     ctx.allowed = [PATH]
-    args = {"path": PATH, "input": {"accountId": "ID", "input": {"query": {}}}}
+    args = {**prepare(ctx), "input": {"accountId": "ID", "input": {"query": {}}}}
     assert ctx.run("call", **args) == {"ok": True, "value": False, "unavailableApps": []}
-    assert ctx.calls == [("executor", "call", {"calls": args})]
+    assert ctx.calls[-1] == ("executor", "call", {"calls": {"path": PATH, "input": args["input"]}})
+    assert [c[1] for c in ctx.calls] == ["describe", "describe", "call"]
     assert not second.run("call", **args)["dispatched"]
     assert not second.calls
     ctx.allowed = []
     assert not ctx.run("call", **args)["dispatched"]
-    assert len(ctx.calls) == 1
+    assert len(ctx.calls) == 3
 
 
 @pytest.mark.parametrize(
@@ -185,8 +201,8 @@ def test_paused_call_is_not_replayed(status):
     payload = {"status": status, "requestId": "fixture"}
     ctx = Context(payload)
     ctx.allowed = [PATH]
-    assert ctx.run("call", path=PATH, input={})["pending"] == payload
-    assert len(ctx.calls) == 1
+    assert ctx.run("call", **prepare(ctx))["pending"] == payload
+    assert len(ctx.calls) == 3
 
 
 @pytest.mark.parametrize(
@@ -202,15 +218,15 @@ def test_paused_call_is_not_replayed(status):
 def test_unconfirmed_read(value):
     ctx = Context({"status": "completed", "execution": value})
     ctx.allowed = [PATH]
-    assert "error" in ctx.run("call", path=PATH, input={})
-    assert len(ctx.calls) == 1
+    assert "error" in ctx.run("call", **prepare(ctx))
+    assert len(ctx.calls) == 3
 
 
 def test_description_reports_profile_read_policy():
     ctx = Context({"items": [{"path": PATH, "signature": "()"}]})
-    assert ctx.run("describe", path=PATH)["read_enabled"] is False
+    assert ctx.run("describe", namespace="example", path=PATH)["read_enabled"] is False
     ctx.allowed = [PATH]
-    assert ctx.run("describe", path=PATH)["next_tool"] == "executor_call"
+    assert ctx.run("describe", namespace="example", path=PATH)["next_tool"] == "executor_call"
 
 
 def test_search_marks_only_visible_same_app_reads():
@@ -245,3 +261,33 @@ def test_search_policy_is_profile_local():
     a.allowed = ["tools.test.read"]
     assert a.run("find", query="read")["items"][0]["read_enabled"]
     assert not b.run("find", query="read")["items"][0]["read_enabled"]
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"namespace": "other"},
+        {"namespace": "example.list"},
+        {"read_ref": "bad"},
+        {"path": "tools.example.other"},
+        {"input": []},
+        {"read_ref": ""},
+    ],
+)
+def test_bound_read(override):
+    ctx = Context()
+    ctx.allowed = [PATH, "tools.example.other"]
+    args = prepare(ctx)
+    assert ctx.run("call", **{**args, **override})["dispatched"] is False
+    assert all(c[1] == "describe" for c in ctx.calls)
+
+
+def test_changed_signature_and_other_registration():
+    a, b = Context(), Context()
+    a.allowed = b.allowed = [PATH]
+    args = prepare(a)
+    prepare(b)
+    assert not b.run("call", **args)["dispatched"]
+    a.reply["result"]["items"][0]["signature"] = "changed()"
+    assert not a.run("call", **args)["dispatched"]
+    assert all(c[1] == "describe" for c in a.calls + b.calls)

@@ -7,13 +7,17 @@ the `executor:routing` skill and the `executor_discovery` and `executor_reads` t
 | Tool | Inputs |
 | --- | --- |
 | `executor_find` | Search words in `query`. For a named app set its `namespace`, set `limit` or pass the returned `next` fields. |
-| `executor_describe` | One exact `path` from search. Pass the same `namespace` to reject cross-app paths before fetching the live signature. |
+| `executor_describe` | One exact `path` from search. Require the same `namespace` to reject cross-app paths before fetching the live signature. |
 | `executor_guidance` | An `app` slug lists guidance. Add a skill `name` to read it. |
-| `executor_call` | One allowed `path` and the complete `input` object matching the live signature. |
+| `executor_call` | The same `namespace` and `path`, the returned `read_ref` and the complete `input` object matching the live signature. |
 
 Search reports `read_paths_on_page` for the current results and marks each
 matching item with `read_enabled`. Always check the signature before calling.
-The read helper rechecks permission at dispatch.
+The read helper fetches the signature again before dispatch and rechecks
+permission. Repeat description after a plugin reload or signature change.
+For a helper-only session, keep the native connection configured and omit
+its model-facing toolset. Verify the actual visible tools before use. Native
+resume requires a surface with that capability.
 
 ## Development install
 
