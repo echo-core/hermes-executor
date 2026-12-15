@@ -1,10 +1,23 @@
-"""Profile-local discovery through the public Hermes plugin context."""
+"""Profile-local discovery and single-action reads through the public Hermes plugin context."""
 
 import json
 from pathlib import Path
 
 TEXT = {"type": "string", "minLength": 1}
 TOOLS = {
+    "executor_call": (
+        "call",
+        "Read one allowed action. Supply path and input directly. Copy the complete input object from the live signature, including any accountId. Never batch or replay.",
+        "path",
+        {
+            "path": {**TEXT, "description": "Exact action path from executor_describe."},
+            "input": {
+                "type": "object",
+                "additionalProperties": True,
+                "description": "All action arguments as one JSON object, including nested fields.",
+            },
+        },
+    ),
     "executor_find": (
         "search",
         "Search inside Executor for connected apps and actions. For a named app set namespace to its slug and query to action words. Pass next unchanged to continue.",
@@ -74,15 +87,74 @@ def _failure(error):
         return _error("Check this profile's Executor sign-in. Do not switch profiles.")
     if any(term in text for term in ("403", "denied", "forbidden", "declined")):
         return _error("Executor access denied. Stop and check this profile's permissions.")
-    return _error("Executor discovery failed. Check the active profile's connection and inputs.")
+    return _error("Executor request failed. Check the active profile's connection and inputs.")
+
+
+def _read_enabled(ctx, path):
+    allowed = ctx.get_config("read_paths", default=[])
+    return (
+        isinstance(allowed, list)
+        and isinstance(path, str)
+        and path.startswith("tools.")
+        and "*" not in path
+        and path in allowed
+    )
+
+
+def _read_args(ctx, args):
+    if (
+        not isinstance(args, dict)
+        or set(args) != {"path", "input"}
+        or not isinstance(args.get("input"), dict)
+    ):
+        raise ValueError(
+            'Expected {"path":"tools.app.action","input":{...}}. Use the complete object from executor_describe.'
+        )
+    if not _read_enabled(ctx, args["path"]):
+        raise ValueError(
+            "This path is not enabled for reads in this profile. Stop and check the app and profile policy."
+        )
+    return {"calls": {"path": args["path"], "input": args["input"]}}
+
+
+def _read_result(data):
+    # Keep paused operations intact. Only the native resume flow may continue them.
+    if data.get("status") != "completed":
+        if data.get("status") in {
+            "approval-required",
+            "input-required",
+            "pending",
+            "paused",
+        } or data.get("requestId"):
+            return json.dumps(
+                {
+                    "pending": data,
+                    "instruction": "Stop. Present the request to the user. Never repeat the call.",
+                }
+            )
+        return _error(
+            "Executor did not confirm completion. Check the original request. Do not replay."
+        )
+    outer = data.get("execution")
+    inner = outer.get("value") if isinstance(outer, dict) and outer.get("ok") is True else None
+    if not isinstance(inner, dict) or inner.get("ok") is not True or "value" not in inner:
+        return _error(
+            "Executor did not confirm a successful read. Inspect the signature and permissions. Do not replay."
+        )
+    return json.dumps(
+        {"ok": True, "value": inner["value"], "unavailableApps": data.get("unavailableApps", [])},
+        ensure_ascii=False,
+    )
 
 
 def _bind(ctx, operation, required, fields):
     def run(args, **kwargs):
         try:
-            params = _arguments(args, required, fields)
+            params = (
+                _read_args(ctx, args) if operation == "call" else _arguments(args, required, fields)
+            )
         except ValueError as exc:
-            return _error(str(exc))
+            return json.dumps({"error": str(exc), "dispatched": False, "expected": list(fields)})
         try:
             reply = ctx.call_mcp("executor", operation, params)
         except PermissionError:
@@ -106,6 +178,8 @@ def _bind(ctx, operation, required, fields):
                     return json.dumps({"guidance": data})
         if not isinstance(data, dict):
             return _error("Unexpected Executor response. Check the native tool schema.")
+        if operation == "call":
+            return _read_result(data)
         if data.get("error") or data.get("ok") is False:
             return _failure(data)
         if operation == "describe":
@@ -118,6 +192,9 @@ def _bind(ctx, operation, required, fields):
             ]
             if not matches or not matches[0].get("signature"):
                 return _error("No exact signature. Use executor_find and copy a returned path.")
+            data["read_enabled"] = _read_enabled(ctx, args["path"])
+            if data["read_enabled"]:
+                data["next_tool"] = "executor_call"
         if operation == "search":
             if not isinstance(data.get("items"), list):
                 return _error("Missing Executor search results. Check the native schema.")
@@ -144,13 +221,13 @@ def register(ctx):
             "parameters": {
                 "type": "object",
                 "properties": fields,
-                "required": [required],
+                "required": ["path", "input"] if operation == "call" else [required],
                 "additionalProperties": False,
             },
         }
         ctx.register_tool(
             name=name,
-            toolset="executor_discovery",
+            toolset="executor_reads" if operation == "call" else "executor_discovery",
             schema=schema,
             handler=_bind(ctx, operation, required, fields),
         )

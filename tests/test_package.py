@@ -11,10 +11,15 @@ register = runpy.run_path(str(ROOT / "__init__.py"))["register"]
 
 class Context:
     def __init__(self, result=None):
+        self.allowed = []
         self.tools = {}
         self.calls = []
         self.reply = {"ok": True, "result": result}
         register(self)
+
+    def get_config(self, key, default=None):
+        assert key == "read_paths"
+        return self.allowed
 
     def register_tool(self, **tool):
         assert tool["name"] not in self.tools
@@ -37,11 +42,18 @@ class Context:
 def test_registration_and_skill():
     ctx = Context()
     assert ctx.skill == "routing"
-    assert set(ctx.tools) == {"executor_find", "executor_describe", "executor_guidance"}
+    assert set(ctx.tools) == {
+        "executor_find",
+        "executor_describe",
+        "executor_guidance",
+        "executor_call",
+    }
     manifest = (ROOT / "plugin.yaml").read_text()
     for name, tool in ctx.tools.items():
         assert f"  - {name}" in manifest
-        assert tool["toolset"] == "executor_discovery"
+        assert tool["toolset"] == (
+            "executor_reads" if name == "executor_call" else "executor_discovery"
+        )
         assert tool["schema"]["parameters"]["additionalProperties"] is False
     for file in ("pyproject.toml", "uv.lock", "mcp.json", "plugin.json"):
         assert not (ROOT / file).exists()
@@ -128,3 +140,74 @@ def test_same_action_different_app():
     assert len(ctx.calls) == 1
     assert ctx.run("describe", path=path, namespace="first")["items"][0]["path"] == path
     assert ctx.calls[-1] == ("executor", "describe", {"paths": [path]})
+
+
+PATH = "tools.example.list"
+
+
+def test_single_read_and_revocation():
+    data = {"status": "completed", "execution": {"ok": True, "value": {"ok": True, "value": False}}}
+    ctx = Context(data)
+    second = Context(data)
+    ctx.allowed = [PATH]
+    args = {"path": PATH, "input": {"accountId": "ID", "input": {"query": {}}}}
+    assert ctx.run("call", **args) == {"ok": True, "value": False, "unavailableApps": []}
+    assert ctx.calls == [("executor", "call", {"calls": args})]
+    assert not second.run("call", **args)["dispatched"]
+    assert not second.calls
+    ctx.allowed = []
+    assert not ctx.run("call", **args)["dispatched"]
+    assert len(ctx.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"path": PATH},
+        {"input": {}},
+        {"path": PATH, "input": "{}"},
+        {"path": PATH, "input": []},
+        {"path": PATH, "input": {}, "server": "other"},
+        {"calls": [{"path": PATH, "input": {}}]},
+        {"path": "tools.other.list", "input": {}},
+        {"path": "tools.example.*", "input": {}},
+    ],
+)
+def test_read_guards(args):
+    ctx = Context()
+    ctx.allowed = [PATH, "tools.example.*"]
+    assert ctx.run("call", **args)["dispatched"] is False
+    assert not ctx.calls
+
+
+@pytest.mark.parametrize("status", ["approval-required", "input-required"])
+def test_paused_call_is_not_replayed(status):
+    payload = {"status": status, "requestId": "fixture"}
+    ctx = Context(payload)
+    ctx.allowed = [PATH]
+    assert ctx.run("call", path=PATH, input={})["pending"] == payload
+    assert len(ctx.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        {},
+        {"ok": False},
+        {"ok": True, "value": {"ok": False}},
+        {"ok": True, "value": {"ok": True}},
+    ],
+)
+def test_unconfirmed_read(value):
+    ctx = Context({"status": "completed", "execution": value})
+    ctx.allowed = [PATH]
+    assert "error" in ctx.run("call", path=PATH, input={})
+    assert len(ctx.calls) == 1
+
+
+def test_description_reports_profile_read_policy():
+    ctx = Context({"items": [{"path": PATH, "signature": "()"}]})
+    assert ctx.run("describe", path=PATH)["read_enabled"] is False
+    ctx.allowed = [PATH]
+    assert ctx.run("describe", path=PATH)["next_tool"] == "executor_call"

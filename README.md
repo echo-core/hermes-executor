@@ -2,20 +2,21 @@
 
 Find connected apps and inspect live action signatures through a profile's existing
 [Executor](https://executor.sh) MCP server. One native Python plugin provides
-the `executor:routing` skill and the `executor_discovery` toolset.
+the `executor:routing` skill and the `executor_discovery` and `executor_reads` toolsets.
 
 | Tool | Inputs |
 | --- | --- |
 | `executor_find` | Search words in `query`. For a named app set its `namespace`, set `limit` or pass the returned `next` fields. |
 | `executor_describe` | One exact `path` from search. Pass the same `namespace` to reject cross-app paths before fetching the live signature. |
 | `executor_guidance` | An `app` slug lists guidance. Add a skill `name` to read it. |
+| `executor_call` | One allowed `path` and the complete `input` object matching the live signature. |
 
 ## Development install
 
 Target Hermes 1.0.4. Use an owner account with a working OAuth MCP server
 named `executor`. Review the source first. Hermes grants plugins access per
-server, including write-capable tools. This package only requests search,
-describe and skills. Keep actions and approvals on the native MCP interface.
+server, including write-capable tools. The plugin uses search, describe, skills and single-action call.
+Native approval responses stay with the user.
 
 From a clean checkout, run the following in the selected profile.
 
@@ -25,6 +26,13 @@ hermes config set plugins.entries.executor.mcp_allowlist '["executor"]'
 hermes plugins list
 ```
 
+Reads are disabled by default. To opt in, set
+`plugins.entries.executor.settings.read_paths` to a list of exact paths
+reviewed as read-only for this profile. Use no wildcards. Verify each action
+and its input capabilities before granting it. Enable `executor_reads` in
+the session to expose the helper. This list limits only the helper, not
+the underlying MCP server or direct native tool access.
+
 Enable the discovery toolset, the existing MCP connection and skills in
 the target session. Add `executor:routing` to `skills.auto_load` for persistent
 guidance, preserving other entries. Disable older routing copies after keeping
@@ -33,7 +41,7 @@ and ask for an action signature without running the action.
 
 ## Rollback
 
-Restore prior skill and toolset choices, remove the plugin's MCP grant and
+Restore prior skill and toolset choices, remove the read list and the plugin's MCP grant and
 disable the plugin with `hermes plugins disable executor`. The native MCP
 connection remains independent. Moving from the portable preview to the
 Python plugin requires reviewing the new code and granting access explicitly.

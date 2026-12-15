@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add a default-deny single-read helper, scoped suggestions and invocation examples.
+
+## 0.2 preview
+
 - Add three profile-scoped discovery tools through the native Hermes MCP client.
 
 ## 0.1 preview
