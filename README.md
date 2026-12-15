@@ -11,6 +11,10 @@ the `executor:routing` skill and the `executor_discovery` and `executor_reads` t
 | `executor_guidance` | An `app` slug lists guidance. Add a skill `name` to read it. |
 | `executor_call` | One allowed `path` and the complete `input` object matching the live signature. |
 
+Search reports `read_paths_on_page` for the current results and marks each
+matching item with `read_enabled`. Always check the signature before calling.
+The read helper rechecks permission at dispatch.
+
 ## Development install
 
 Target Hermes 1.0.4. Use an owner account with a working OAuth MCP server

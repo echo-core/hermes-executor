@@ -16,6 +16,15 @@ Executor validates action-specific fields. The helper checks both result
 levels and preserves pending requests for native resume. It cannot determine
 whether a configured path is safe to read. The operator owns that review.
 
+## Tool visibility
+
+Hermes 1.0.4 defers plugin tools by default. Its public register_tool has no
+per-tool eager option. The profile-wide `tools.tool_search.enabled` setting
+of `"off"` exposes all enabled schemas directly, increasing context use.
+The plugin supports either mode and never changes that setting. For a
+controlled comparison record the original setting, verify the actual tool
+surface in fresh sessions and restore the original setting afterward.
+
 ## Acceptance
 
 Run the offline checks and inspect registration in a single test profile.

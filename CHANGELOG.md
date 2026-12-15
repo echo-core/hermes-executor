@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Highlight permitted reads on each search page and clarify direct calls and dependent IDs.
+
+## 0.3 preview
+
 - Add a default-deny single-read helper, scoped suggestions and invocation examples.
 
 ## 0.2 preview

@@ -20,7 +20,7 @@ TOOLS = {
     ),
     "executor_find": (
         "search",
-        "Search inside Executor for connected apps and actions. For a named app set namespace to its slug and query to action words. Pass next unchanged to continue.",
+        "Search inside Executor for connected apps and actions. Set namespace to the app slug and query to action words. Prefer read_enabled matches for approved reads. Pass next unchanged to continue.",
         "query",
         {
             "query": TEXT,
@@ -34,7 +34,7 @@ TOOLS = {
     ),
     "executor_describe": (
         "describe",
-        "Get the exact live input and output signature for one action path returned by executor_find.",
+        "Describe one exact path from executor_find. Use its live signature before reading.",
         "path",
         {
             "path": TEXT,
@@ -198,6 +198,19 @@ def _bind(ctx, operation, required, fields):
         if operation == "search":
             if not isinstance(data.get("items"), list):
                 return _error("Missing Executor search results. Check the native schema.")
+            enabled = []
+            for item in data["items"]:
+                if not isinstance(item, dict):
+                    continue
+                path = item.get("path")
+                namespace = params.get("namespace")
+                item["read_enabled"] = _read_enabled(ctx, path) and (
+                    not namespace or path.startswith(f"tools.{namespace}.")
+                )
+                if item["read_enabled"] and path not in enabled:
+                    enabled.append(path)
+            data.pop("read_paths_on_page", None)
+            data = {"read_paths_on_page": enabled, **data}
             if "namespace" not in params and data["items"]:
                 data["hint"] = (
                     "These matches span the connected catalog. For a named app, search again "

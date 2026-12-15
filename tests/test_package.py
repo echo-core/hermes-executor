@@ -211,3 +211,37 @@ def test_description_reports_profile_read_policy():
     assert ctx.run("describe", path=PATH)["read_enabled"] is False
     ctx.allowed = [PATH]
     assert ctx.run("describe", path=PATH)["next_tool"] == "executor_call"
+
+
+def test_search_marks_only_visible_same_app_reads():
+    path = "tools.test.read"
+    hidden = "tools.test.hidden"
+    other = "tools.other.read"
+    ctx = Context(
+        {
+            "items": [
+                {"path": path},
+                {"path": other},
+                {"path": "tools.test.write", "read_enabled": True},
+                {},
+            ],
+            "read_paths_on_page": [hidden],
+            "remaining": 2,
+        }
+    )
+    ctx.allowed = [path, hidden, other]
+    result = ctx.run("find", query="read", namespace="test")
+    assert result["read_paths_on_page"] == [path]
+    assert [item["read_enabled"] for item in result["items"]] == [True, False, False, False]
+    assert result["remaining"] == 2
+    assert hidden not in json.dumps(result)
+    ctx.allowed.clear()
+    assert ctx.run("find", query="read")["read_paths_on_page"] == []
+
+
+def test_search_policy_is_profile_local():
+    page = {"items": [{"path": "tools.test.read"}]}
+    a, b = Context(page), Context(page)
+    a.allowed = ["tools.test.read"]
+    assert a.run("find", query="read")["items"][0]["read_enabled"]
+    assert not b.run("find", query="read")["items"][0]["read_enabled"]
