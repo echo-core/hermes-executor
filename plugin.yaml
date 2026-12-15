@@ -1,5 +1,5 @@
 name: executor
-version: 0.8.0-dev.2
+version: 0.9.0-dev.1
 kind: standalone
 author: echo-core
 homepage: https://github.com/echo-core/hermes-executor
@@ -9,15 +9,3 @@ provides_tools:
   - executor_describe
   - executor_guidance
   - executor_call
-config_schema:
-  mode:
-    type: str
-    label: Action mode
-    choices: [restricted, native, discovery]
-    default: restricted
-    description: Restricted uses reviewed paths. Native delegates all actions including writes to Executor, which may run them immediately. Discovery blocks helper calls. Reload the plugin after switching modes.
-  read_paths:
-    type: list
-    label: Restricted mode read paths
-    description: Enter a JSON array of exact action paths reviewed as read-only for this profile. Each entry permits the whole action. An empty array disables helper reads.
-    default: []

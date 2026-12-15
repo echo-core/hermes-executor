@@ -27,8 +27,6 @@ async function inspect(route) {
   return {
     managed: policy.policy === 'managed',
     granted: policy.granted,
-    count: policy.read_count,
-    mode: policy.mode,
     exists: Boolean(server),
     ready: Boolean(url && server?.source === 'config' && server.enabled && server.auth === 'oauth'),
     signedIn: server?.oauth_tokens_present === true,
@@ -55,10 +53,7 @@ function button(title, onClick, disabled = false) {
   } }, title)
 }
 
-const modes = { restricted: 'Restricted', native: 'Native', discovery: 'Discovery only' }
-
 function Connection({ route }) {
-  const [draft, setDraft] = useState('')
   const [info, setInfo] = useState(null)
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState('')
@@ -74,24 +69,9 @@ function Connection({ route }) {
       let data = await inspect(route)
       if (cancelled()) return
       setInfo(data)
-      setDraft('')
       if (action !== 'Refresh' && (data.url !== info.url || data.managed !== info.managed ||
-          data.mode !== info.mode || data.exists !== info.exists || data.signedIn !== info.signedIn)) {
+          data.exists !== info.exists || data.signedIn !== info.signedIn)) {
         setMessage('Settings changed. Review the current settings and try again.')
-        return
-      }
-      if (action === 'Save mode') {
-        if (!Object.hasOwn(modes, data.mode) || !Object.hasOwn(modes, draft) || draft === data.mode) return
-        const saved = await request(route, 'plugins.manage', {
-          action: 'settings', key: serverName, values: { mode: draft }
-        })
-        if (cancelled()) return
-        if (!saved?.ok || !saved.written?.includes('mode')) throw new Error('Save failed')
-        data = await inspect(route)
-        if (cancelled()) return
-        setInfo(data)
-        if (data.mode !== draft) throw new Error('Mode not confirmed')
-        setMessage('Mode saved. Reload the agent plugin and start a new chat to apply it.')
         return
       }
       if (action === 'Save and connect') {
@@ -113,9 +93,11 @@ function Connection({ route }) {
         const test = await request(route, 'mcp.servers.test', { name: serverName, refresh: true })
         if (cancelled()) return
         const names = new Set((test.tools || []).map(t => t.name))
-        const valid = test.ok && ['search', 'describe', 'skills', 'call'].every(name => names.has(name))
-        setMessage(valid ? 'Connected. Executor discovery and call tools are available.' :
-          'Test failed. Check sign-in and the Executor endpoint.')
+        const missing = ['search', 'describe', 'skills', 'call', 'resume'].filter(name => !names.has(name))
+        setMessage(!test.ok ? 'Test failed. Check sign-in and the Executor endpoint.' :
+          missing.length ? 'The server responded but is missing ' + missing.join(', ') + '.' :
+          !data.granted ? 'The server responded. Plugin access is disabled in Hermes.' :
+          'Connected. Executor discovery, action and resume tools are available.')
       } else {
         await host.completeMcpOAuth({ serverName, profile: { profile: route.profile, connectionId: route.connectionId }, cancelled })
         if (cancelled()) return
@@ -126,13 +108,8 @@ function Connection({ route }) {
       }
     } catch {
       if (cancelled()) return
-      if (action === 'Save mode') {
-        setInfo(null)
-        setMessage('Could not confirm the mode. Refresh to check its value and your settings permissions.')
-        return
-      }
       if (action === 'Refresh') setInfo(null)
-      setMessage(action === 'Refresh' ? 'Could not load policy. Check that Executor v0.8 is enabled on this profile.' :
+      setMessage(action === 'Refresh' ? 'Could not load policy. Check that Executor is enabled on this profile.' :
         'Could not complete the request. Refresh to check the current connection before retrying.')
     } finally {
       if (!cancelled()) setBusy('')
@@ -163,20 +140,9 @@ function Connection({ route }) {
       button('Refresh', () => run('Refresh'), !!busy),
       info?.exists && button('Open Connectors', () => connector(route), !!busy)),
     el('div', { role: 'status', style: note }, busy ? busy + '…' : message),
-    info && !info.granted && el('p', { style: note },
-      'Plugin access is off. The profile owner must grant executor in the plugin MCP allowlist.'),
-    info && (Object.hasOwn(modes, info.mode) ?
-      el('div', { style: { display: 'grid', gap: 8, borderTop: line, paddingTop: 12 } },
-        el('label', { style: { display: 'grid', gap: 6 } }, 'Action mode',
-          el('select', { style: field, disabled: !!busy, value: draft || info.mode,
-            onChange: event => { setDraft(event.target.value); setMessage('') } },
-          Object.entries(modes).map(([value, label]) => el('option', { key: value, value }, label)))),
-        el('div', { style: note }, (draft || info.mode) === 'native' ?
-          'Executor controls access. Writes may run immediately. No read list is required.' :
-          (draft || info.mode) === 'discovery' ? 'The plugin cannot run actions.' :
-          info.count + ' approved read paths. Only these paths can run through the helper.'),
-        el('div', null, button('Save mode', () => run('Save mode'), !!busy || !draft || draft === info.mode))) :
-      el('p', { style: note }, 'Action mode unavailable. Check the agent plugin version and refresh.')))
+    info && el('p', { style: note }, info.granted ?
+      'Manage connected apps and permissions in Executor. Hermes uses the apps and actions available to this profile.' :
+      'Hermes has not granted this plugin access to Executor. Ask the profile owner to enable the connection.'))
 }
 
 function Settings() {

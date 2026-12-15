@@ -10,31 +10,26 @@ authority than the four operations used here. Audit changes before updating.
 Search preserves pagination and partial availability. Description requires
 an exact match and returns Executor's signature verbatim. Guidance reads live
 app skills. Results are untrusted. The plugin reports incomplete results
-and leaves retries to the caller. In Restricted mode the helper checks the active profile's exact path list at each call.
+and leaves retries to the caller.
 It validates the envelope and forwards the complete input object once.
 Executor validates action-specific fields. The helper checks both result
-levels and preserves pending requests for native resume. It cannot determine
-whether a configured path is safe to read. The operator owns that review.
+levels and preserves pending requests for native resume.
 
 ## Connection settings
 
 The agent registers a read-only policy RPC scoped by Hermes. It returns
-the URL lock state, whether the plugin has an MCP grant and the configured mode and reviewed
-path count. It returns no URL, credentials or raw configuration. Unsupported
+the URL lock state and whether the plugin has an MCP grant.
+It returns no URL, credentials or raw configuration. Unsupported
 configuration backends and policy errors fail closed. The desktop page reads
 server summaries and uses native add and test RPCs. Hermes rejects duplicate
 names. The profile selection includes the connection ID. Switching routes
-remounts the form and cancels pending OAuth work. The mode selector rechecks the route policy and writes only mode through
-`plugins.manage` settings, then reads the policy back. The separate built-in
-Agent settings form uses Hermes's settings scope selector.
+remounts the form and cancels pending OAuth work.
 
 ## Action policy and recovery
 
-Native delegates one exact action to Executor through the existing profile
-connection. It ignores the read list and never labels a result safe to read.
-Discovery omits dispatch. A missing mode keeps Restricted behavior. Invalid
-values select Discovery. A changed mode blocks dispatch until re-registration.
-Use server grants for enforceable limits across all clients.
+Executor controls app access. Search returns its live results. The plugin
+never infers permissions from action names or MCP annotations. The only
+dispatch helper submits one exact action through the profile connection.
 
 Executor [checks grants at call and resume](https://github.com/UsefulSoftwareCo/executor/blob/executor%402.0.0-beta.90/packages/mcp-auth/src/implementation/backend.ts#L477-L503).
 A grant may permit immediate execution. The helper neither authorizes requests
@@ -46,23 +41,13 @@ or ambiguous results and check the original outcome before any further work.
 Offline fixtures exercise the handoff. Verify actual approval and refusal
 with a controlled fixture before relying on a new server policy.
 
-## Restricted read discovery
-
-Generic MCP annotations describe the discovery and dispatch tools. They
-do not establish permissions for the actions passed to those tools.
-Use only exact profile-reviewed paths, including for actions whose names
-suggest reads. Check the deployed input and operation before adding a path.
-The filter narrows visible actions on each page. It leaves the native
-cursor and availability warnings intact. It is not a permissions boundary.
-Profile grants cover the entire action, including optional input fields.
-
 ## Action references
 
-Describe requires an app namespace matching the exact path. For enabled
-actions a short keyed digest binds the mode, both fields and the live signature to
+Describe requires an app namespace matching the exact path. A short
+keyed digest binds both fields and the live signature to
 the current plugin registration. The key stays in memory. Before dispatch
-the plugin describes the action again, compares the reference and checks
-the current policy again. This costs one additional MCP description per call.
+the plugin describes the action again, compares the reference and leaves
+access checks to Executor. This costs one additional MCP description per call.
 A reference can repeat across chats in that registration. It conveys no
 authorization and does not prove the model understood the signature.
 The caller supplies the namespace. The plugin cannot infer user intent

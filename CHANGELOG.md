@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9 preview
+
+- Breaking change. Executor manages action permissions. Existing modes and
+  read lists no longer limit helpers. Review server grants before upgrading.
+- Use `action_ref` and `executor_actions` across apps. Remove `reads_only`.
+- Keep connection setup and diagnostics together on the Executor page.
+
 ## 0.8 preview
 
 - Show Action mode and Save mode directly on the Executor connection page.

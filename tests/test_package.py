@@ -10,19 +10,11 @@ register = runpy.run_path(str(ROOT / "__init__.py"))["register"]
 
 
 class Context:
-    def __init__(self, result=None, mode="restricted"):
-        self.mode = mode
-        self.allowed = []
+    def __init__(self, result=None):
         self.tools = {}
         self.calls = []
         self.reply = {"ok": True, "result": result}
         register(self)
-
-    def get_config(self, key, default=None):
-        if key == "mode":
-            return self.mode
-        assert key == "read_paths"
-        return self.allowed
 
     def register_tool(self, **tool):
         assert tool["name"] not in self.tools
@@ -55,7 +47,7 @@ def test_registration_and_skill():
     for name, tool in ctx.tools.items():
         assert f"  - {name}" in manifest
         assert tool["toolset"] == (
-            "executor_reads" if name == "executor_call" else "executor_discovery"
+            "executor_actions" if name == "executor_call" else "executor_discovery"
         )
         assert tool["schema"]["parameters"]["additionalProperties"] is False
     for file in ("pyproject.toml", "uv.lock", "mcp.json", "plugin.json"):
@@ -151,7 +143,7 @@ PATH = "tools.example.list"
 def prepare(ctx):
     saved = ctx.reply
     ctx.reply = {"ok": True, "result": {"items": [{"path": PATH, "signature": "list()"}]}}
-    field = "action_ref" if ctx.mode == "native" else "read_ref"
+    field = "action_ref"
     ref = ctx.run("describe", namespace="example", path=PATH)[field]
     describe = ctx.reply
     original = ctx.call_mcp
@@ -164,20 +156,15 @@ def prepare(ctx):
     return {"namespace": "example", "path": PATH, field: ref, "input": {}}
 
 
-def test_single_read_and_revocation():
+def test_single_action_and_isolation():
     data = {"status": "completed", "execution": {"ok": True, "value": {"ok": True, "value": False}}}
     ctx = Context(data)
     second = Context(data)
-    ctx.allowed = [PATH]
     args = {**prepare(ctx), "input": {"accountId": "ID", "input": {"query": {}}}}
     assert ctx.run("call", **args) == {"ok": True, "value": False, "unavailableApps": []}
     assert ctx.calls[-1] == ("executor", "call", {"calls": {"path": PATH, "input": args["input"]}})
     assert [c[1] for c in ctx.calls] == ["describe", "describe", "call"]
     assert not second.run("call", **args)["dispatched"]
-    assert not second.calls
-    ctx.allowed = []
-    assert not ctx.run("call", **args)["dispatched"]
-    assert len(ctx.calls) == 3
 
 
 @pytest.mark.parametrize(
@@ -195,7 +182,6 @@ def test_single_read_and_revocation():
 )
 def test_read_guards(args):
     ctx = Context()
-    ctx.allowed = [PATH, "tools.example.*"]
     assert ctx.run("call", **args)["dispatched"] is False
     assert not ctx.calls
 
@@ -204,7 +190,6 @@ def test_read_guards(args):
 def test_paused_call_is_not_replayed(status):
     payload = {"status": status, "requestId": "fixture"}
     ctx = Context(payload)
-    ctx.allowed = [PATH]
     assert ctx.run("call", **prepare(ctx))["pending"] == payload
     assert len(ctx.calls) == 3
 
@@ -221,50 +206,8 @@ def test_paused_call_is_not_replayed(status):
 )
 def test_unconfirmed_read(value):
     ctx = Context({"status": "completed", "execution": value})
-    ctx.allowed = [PATH]
     assert "error" in ctx.run("call", **prepare(ctx))
     assert len(ctx.calls) == 3
-
-
-def test_description_reports_profile_read_policy():
-    ctx = Context({"items": [{"path": PATH, "signature": "()"}]})
-    assert ctx.run("describe", namespace="example", path=PATH)["read_enabled"] is False
-    ctx.allowed = [PATH]
-    assert ctx.run("describe", namespace="example", path=PATH)["next_tool"] == "executor_call"
-
-
-def test_search_marks_only_visible_same_app_reads():
-    path = "tools.test.read"
-    hidden = "tools.test.hidden"
-    other = "tools.other.read"
-    ctx = Context(
-        {
-            "items": [
-                {"path": path},
-                {"path": other},
-                {"path": "tools.test.write", "read_enabled": True},
-                {},
-            ],
-            "read_paths_on_page": [hidden],
-            "remaining": 2,
-        }
-    )
-    ctx.allowed = [path, hidden, other]
-    result = ctx.run("find", query="read", namespace="test")
-    assert result["read_paths_on_page"] == [path]
-    assert [item["read_enabled"] for item in result["items"]] == [True, False, False, False]
-    assert result["remaining"] == 2
-    assert hidden not in json.dumps(result)
-    ctx.allowed.clear()
-    assert ctx.run("find", query="read")["read_paths_on_page"] == []
-
-
-def test_search_policy_is_profile_local():
-    page = {"items": [{"path": "tools.test.read"}]}
-    a, b = Context(page), Context(page)
-    a.allowed = ["tools.test.read"]
-    assert a.run("find", query="read")["items"][0]["read_enabled"]
-    assert not b.run("find", query="read")["items"][0]["read_enabled"]
 
 
 @pytest.mark.parametrize(
@@ -272,15 +215,14 @@ def test_search_policy_is_profile_local():
     [
         {"namespace": "other"},
         {"namespace": "example.list"},
-        {"read_ref": "bad"},
+        {"action_ref": "bad"},
         {"path": "tools.example.other"},
         {"input": []},
-        {"read_ref": ""},
+        {"action_ref": ""},
     ],
 )
 def test_bound_read(override):
     ctx = Context()
-    ctx.allowed = [PATH, "tools.example.other"]
     args = prepare(ctx)
     assert ctx.run("call", **{**args, **override})["dispatched"] is False
     assert all(c[1] == "describe" for c in ctx.calls)
@@ -288,50 +230,12 @@ def test_bound_read(override):
 
 def test_changed_signature_and_other_registration():
     a, b = Context(), Context()
-    a.allowed = b.allowed = [PATH]
     args = prepare(a)
     prepare(b)
     assert not b.run("call", **args)["dispatched"]
     a.reply["result"]["items"][0]["signature"] = "changed()"
     assert not a.run("call", **args)["dispatched"]
     assert all(c[1] == "describe" for c in a.calls + b.calls)
-
-
-def test_read_filter_is_local_and_preserves_empty_page_cursor():
-    page = {"query": "list", "namespace": "example", "offset": 10}
-    ctx = Context(
-        {
-            "items": [{"path": "tools.example.delete", "read_enabled": True}, None],
-            "remaining": 4,
-            "next": page,
-            "unavailableApps": ["other"],
-        }
-    )
-    ctx.allowed = [PATH]
-    out = ctx.run("find", query="list", namespace="example", reads_only=True)
-    assert out["items"] == [] and out["remaining_unfiltered"] == 4 and "remaining" not in out
-    assert out["warning"] and "next" in out["hint"]
-    assert out["next"] == {**page, "reads_only": True}
-    ctx.reply["result"] = {"items": [{"path": PATH}, {"path": "tools.other.list"}]}
-    assert ctx.run("find", **out["next"])["items"] == [{"path": PATH, "read_enabled": True}]
-    assert ctx.calls[-1] == ("executor", "search", page)
-    assert "reads_only" not in ctx.calls[0][2]
-
-
-@pytest.mark.parametrize("value", [1, 0, None, "true", []])
-def test_bad_filter_never_dispatches(value):
-    ctx = Context()
-    assert ctx.run("find", query="list", reads_only=value)["dispatched"] is False
-    assert not ctx.calls
-
-
-def test_hints_and_read_sounding_names_do_not_grant_access():
-    ctx = Context(
-        {"items": [{"path": PATH, "annotations": {"readOnlyHint": True}, "signature": "list()"}]}
-    )
-    assert not ctx.run("find", query="list", reads_only=True)["items"]
-    assert not ctx.run("describe", namespace="example", path=PATH)["read_enabled"]
-    assert ctx.run("find", query="list")["items"][0]["path"] == PATH
 
 
 @pytest.mark.parametrize("managed", [True, False])
@@ -357,12 +261,9 @@ def test_policy_scoped_flags(monkeypatch, managed):
             self.policy = handler
 
     ctx = RpcContext()
-    ctx.allowed = [PATH, PATH, "tools.other.*"]
     assert ctx.policy({"profile": "other"}) == {
         "policy": "managed" if managed else "user",
         "granted": True,
-        "read_count": 1,
-        "mode": "restricted",
     }
     cfg.managed_scope.load_managed_config = lambda **kw: 1 / 0
     assert ctx.policy({}) == {"policy": "unknown"}
@@ -374,7 +275,6 @@ def test_native_without_list():
             "status": "completed",
             "execution": {"ok": True, "value": {"ok": True, "path": PATH, "value": 42}},
         },
-        mode="native",
     )
     args = prepare(ctx)
     tool = ctx.tools["executor_call"]
@@ -385,49 +285,6 @@ def test_native_without_list():
     assert ctx.run("call", **args)["value"] == 42
     assert [a[1] for a in ctx.calls] == ["describe", "describe", "call"]
     assert ctx.calls[-1] == ("executor", "call", {"calls": {"path": PATH, "input": {}}})
-    ctx.mode = "restricted"
-    assert ctx.run("call", **args)["dispatched"] is False
-    assert len(ctx.calls) == 3
-
-
-@pytest.mark.parametrize("mode", ["discovery", "unknown", None, []])
-def test_no_action_helper(mode):
-    ctx = Context(
-        {
-            "items": [{"path": PATH, "signature": "list()"}],
-            "action_ref": "fake",
-            "read_ref": "fake",
-            "call_enabled": True,
-        },
-        mode=mode,
-    )
-    ctx.allowed = [PATH]
-    assert "executor_call" not in ctx.tools
-    out = ctx.run("describe", namespace="example", path=PATH)
-    assert not out["call_enabled"] and not out["read_enabled"]
-    assert "read_ref" not in out and "action_ref" not in out
-
-
-def test_native_cannot_claim_reviewed_reads():
-    ctx = Context({"items": [{"path": PATH, "signature": "list()"}]}, mode="native")
-    ctx.allowed = [PATH]
-    assert not ctx.run("find", query="list", reads_only=True)["items"]
-    out = ctx.run("describe", namespace="example", path=PATH)
-    assert out["call_enabled"] and not out["read_enabled"] and "read_ref" not in out
-
-
-def test_changed_mode_during_recheck():
-    ctx = Context(mode="native")
-    args = prepare(ctx)
-    original = ctx.call_mcp
-
-    def change(*params):
-        ctx.mode = "discovery"
-        return original(*params)
-
-    ctx.call_mcp = change
-    assert ctx.run("call", **args)["dispatched"] is False
-    assert [a[1] for a in ctx.calls] == ["describe", "describe"]
 
 
 @pytest.mark.parametrize(
@@ -439,11 +296,79 @@ def test_native_stop(status):
         "requestId": "original",
         "elicitation": {"url": "https://example.org/approve"},
     }
-    ctx = Context(data, mode="native")
+    ctx = Context(data)
     out = ctx.run("call", **prepare(ctx))
     assert out["retryable"] is False
     if status.endswith("-required"):
         assert out["pending"] == data
     else:
         assert "pending" not in out and "error" in out
+    assert [a[1] for a in ctx.calls] == ["describe", "describe", "call"]
+
+
+def test_executor_is_the_only_catalog():
+    manifest = (ROOT / "plugin.yaml").read_text()
+    assert "config_schema:" not in manifest
+    ctx = Context({"items": [], "next": {"query": "sync", "offset": 1}})
+    assert "reads_only" not in ctx.tools["executor_find"]["schema"]["parameters"]["properties"]
+    page = ctx.run("find", query="sync")
+    assert page["next"] == {"query": "sync", "offset": 1}
+    item = {"path": "tools.fresh.sync", "description": "new"}
+    ctx.reply["result"] = {"items": [item]}
+    assert ctx.run("find", **page["next"])["items"] == [item]
+    ctx.reply["result"] = {"items": [{**item, "signature": "sync()"}]}
+    out = ctx.run("describe", namespace="fresh", path=item["path"])
+    assert out["action_ref"] and out["next_tool"] == "executor_call"
+    assert set(out) == {"items", "action_ref", "next_tool"}
+
+
+@pytest.mark.parametrize(
+    "path", ["tools.example.*", "tools.example.", "tools.example..run", "tools.other.run"]
+)
+def test_requires_exact_path(path):
+    ctx = Context()
+    assert ctx.run("describe", namespace="example", path=path)["error"]
+    assert not ctx.calls
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"ok": False, "error": "403 private"},
+        {"ok": True, "result": {"items": []}},
+        PermissionError("private"),
+    ],
+)
+def test_server_revokes_before_dispatch(reply):
+    ctx = Context()
+    args = prepare(ctx)
+    ctx.reply.clear()
+    if isinstance(reply, dict):
+        ctx.reply.update(reply)
+    else:
+
+        def deny(*params):
+            ctx.calls.append(params)
+            raise reply
+
+        ctx.call_mcp = deny
+    out = ctx.run("call", **args)
+    assert out["dispatched"] is False and "private" not in out["error"]
+    assert [a[1] for a in ctx.calls] == ["describe", "describe"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        TimeoutError(),
+        {"ok": False, "error": "denied private"},
+        {"ok": True, "truncated": True},
+        {"ok": True, "result": {"status": "approval-required"}},
+    ],
+)
+def test_uncertain_call_stops(reply):
+    ctx = Context()
+    ctx.reply = reply
+    out = ctx.run("call", **prepare(ctx))
+    assert not out["retryable"] and "private" not in out["error"]
     assert [a[1] for a in ctx.calls] == ["describe", "describe", "call"]

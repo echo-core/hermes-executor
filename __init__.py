@@ -9,11 +9,11 @@ TEXT = {"type": "string", "minLength": 1}
 TOOLS = {
     "executor_call": (
         "call",
-        "Read once. First use executor_describe. Copy namespace, path and read_ref exactly. Supply the full input including any required accountId.",
+        "Run one user-authorized action. Writes may execute immediately. Copy namespace, path and action_ref from executor_describe. Supply the full input including any required accountId. Never replay a paused or uncertain call.",
         "path",
         {
             "namespace": {**TEXT, "description": "Requested app slug."},
-            "read_ref": {
+            "action_ref": {
                 **TEXT,
                 "description": "Copy from executor_describe for this exact action.",
             },
@@ -27,14 +27,10 @@ TOOLS = {
     ),
     "executor_find": (
         "search",
-        "Search inside Executor for connected apps and actions. Set namespace to the app slug and query to action words. Check mode. Only set reads_only for restricted reads. Pass next unchanged to continue.",
+        "Search inside Executor for connected apps and actions. Set namespace to the app slug and query to action words. Pass next unchanged to continue.",
         "query",
         {
             "query": TEXT,
-            "reads_only": {
-                "type": "boolean",
-                "description": "Filter this page to approved read paths. Continue with next even on empty pages.",
-            },
             "namespace": {
                 **TEXT,
                 "description": "App slug. Set this whenever the user names a specific app.",
@@ -74,9 +70,6 @@ def _arguments(args, required, fields):
         if spec["type"] == "integer":
             if type(value) is not int or not spec["minimum"] <= value <= 9007199254740991:
                 raise ValueError(f"{field} must be an integer >= {spec['minimum']}.")
-        elif spec["type"] == "boolean":
-            if type(value) is not bool:
-                raise ValueError(f"{field} must be a boolean.")
         elif not isinstance(value, str) or not value.strip():
             raise ValueError(f"{field} must be a nonempty string.")
     if required == "path":
@@ -111,42 +104,24 @@ def _matches(namespace, path):
         and "." not in namespace
         and isinstance(path, str)
         and path.startswith(f"tools.{namespace}.")
+        and "*" not in path
+        and all(part.strip() for part in path.split("."))
     )
 
 
-def _mode(ctx):
-    mode = ctx.get_config("mode", default="restricted")
-    return mode if mode in ("restricted", "native", "discovery") else "discovery"
-
-
-def _call_enabled(ctx, path, mode):
-    if not isinstance(path, str) or not path.startswith("tools.") or "*" in path:
-        return False
-    if mode == "native":
-        return True
-    if mode != "restricted":
-        return False
-    allowed = ctx.get_config("read_paths", default=[])
-    return isinstance(allowed, list) and path in allowed
-
-
-def _call_args(ctx, args, mode, ref_field):
+def _call_args(args):
     if (
         not isinstance(args, dict)
-        or set(args) != {"namespace", "path", ref_field, "input"}
-        or not isinstance(args.get(ref_field), str)
-        or not args[ref_field].isascii()
+        or set(args) != {"namespace", "path", "action_ref", "input"}
+        or not isinstance(args.get("action_ref"), str)
+        or not args["action_ref"].isascii()
         or not isinstance(args.get("input"), dict)
     ):
         raise ValueError(
-            f"Use namespace, path, {ref_field} from executor_describe and the complete input object."
+            "Use namespace, path, action_ref from executor_describe and the complete input object."
         )
     if not _matches(args["namespace"], args["path"]):
         raise ValueError("Use the requested app namespace and its exact action path.")
-    if _mode(ctx) != mode or not _call_enabled(ctx, args["path"], mode):
-        raise ValueError(
-            "Action disabled or mode changed. Check the profile policy. Do not bypass it."
-        )
     return {"calls": {"path": args["path"], "input": args["input"]}}
 
 
@@ -193,37 +168,27 @@ def _action_result(data, path):
     )
 
 
-def _bind(ctx, operation, required, fields, key, registered_mode):
+def _bind(ctx, operation, required, fields, key):
     def describe(args):
         fields = TOOLS["executor_describe"][3]
         return json.loads(
-            _bind(ctx, "describe", "path", fields, key, registered_mode)(
+            _bind(ctx, "describe", "path", fields, key)(
                 {"namespace": args["namespace"], "path": args["path"]}
             )
         )
 
     def run(args, **kwargs):
-        mode = _mode(ctx)
-        ref_field = "action_ref" if mode == "native" else "read_ref"
         try:
-            if operation == "call" and mode != registered_mode:
-                raise ValueError("Mode changed. Reload the plugin and describe again.")
-            params = (
-                _call_args(ctx, args, mode, ref_field)
-                if operation == "call"
-                else _arguments(args, required, fields)
-            )
-            reads_only = operation == "search" and params.pop("reads_only", False)
+            params = _call_args(args) if operation == "call" else _arguments(args, required, fields)
             if operation == "call":
                 live = describe(args)
-                if not live.get("call_enabled") or not hmac.compare_digest(
-                    args[ref_field], live.get(ref_field, "")
+                if not live.get("action_ref") or not hmac.compare_digest(
+                    args["action_ref"], live.get("action_ref", "")
                 ):
                     raise ValueError(
                         live.get("error")
                         or "Signature or access changed. Run executor_describe again before calling."
                     )
-                params = _call_args(ctx, args, mode, ref_field)
         except ValueError as exc:
             return json.dumps({"error": str(exc), "dispatched": False, "expected": list(fields)})
         try:
@@ -273,59 +238,23 @@ def _bind(ctx, operation, required, fields, key, registered_mode):
                 or not matches[0]["signature"].strip()
             ):
                 return _error("No exact signature. Use executor_find and copy a returned path.")
-            data = dict(data)
-            data.pop("action_ref", None)
-            data.pop("read_ref", None)
-            data.pop("next_tool", None)
-            data["mode"] = mode
-            data["call_enabled"] = mode == registered_mode and _call_enabled(
-                ctx, args["path"], mode
-            )
-            data["read_enabled"] = mode == "restricted" and data["call_enabled"]
-            if mode != registered_mode:
-                data["hint"] = "Mode changed. Reload the plugin before dispatch."
-            if data["call_enabled"]:
-                payload = json.dumps(
-                    [mode, args["namespace"], args["path"], matches[0]["signature"]]
-                ).encode()
-                ref = hmac.digest(key, payload, "sha256").hex()[:16]
-                data = {ref_field: ref, "next_tool": "executor_call", **data}
+            payload = json.dumps(
+                [args["namespace"], args["path"], matches[0]["signature"]]
+            ).encode()
+            ref = hmac.digest(key, payload, "sha256").hex()[:16]
+            data = {**data, "items": matches, "action_ref": ref, "next_tool": "executor_call"}
         if operation == "search":
             if not isinstance(data.get("items"), list):
                 return _error("Missing Executor search results. Check the native schema.")
-            # Keep the server cursor in its original, unfiltered coordinate space.
             data = dict(data)
+            data.pop("action_ref", None)
+            data.pop("next_tool", None)
             data["items"] = [
-                dict(item) if isinstance(item, dict) else item for item in data["items"]
+                {k: v for k, v in item.items() if k not in ("action_ref", "next_tool")}
+                if isinstance(item, dict)
+                else item
+                for item in data["items"]
             ]
-            data["mode"] = mode
-            enabled = []
-            for item in data["items"]:
-                if not isinstance(item, dict):
-                    continue
-                path = item.get("path")
-                namespace = params.get("namespace")
-                item.pop("read_ref", None)
-                item.pop("action_ref", None)
-                item.pop("call_enabled", None)
-                item["read_enabled"] = (
-                    mode == registered_mode == "restricted"
-                    and _call_enabled(ctx, path, mode)
-                    and (not namespace or _matches(namespace, path))
-                )
-                if item["read_enabled"] and path not in enabled:
-                    enabled.append(path)
-            if reads_only:
-                data["items"] = [
-                    item
-                    for item in data["items"]
-                    if isinstance(item, dict) and item["read_enabled"]
-                ]
-                if isinstance(data.get("next"), dict) and data["next"]:
-                    data["next"] = {**data["next"], "reads_only": True}
-                data["remaining_unfiltered"] = data.pop("remaining", None)
-            data.pop("read_paths_on_page", None)
-            data = {"read_paths_on_page": enabled, **data}
             if "namespace" not in params and data["items"]:
                 data["hint"] = (
                     "These matches span the connected catalog. For a named app, search again "
@@ -333,24 +262,16 @@ def _bind(ctx, operation, required, fields, key, registered_mode):
                 )
             if data.get("unavailableApps"):
                 data["warning"] = "Some apps are unavailable. Results may be incomplete."
-            if reads_only and mode != "restricted":
+            if not data["items"] and not data.get("unavailableApps"):
                 data["hint"] = (
-                    "No reviewed read filter in this mode. Search without reads_only. Verify the action before use."
+                    "Follow next." if data.get("next") else "Try fewer words in the same app."
                 )
-            elif reads_only and not data["items"]:
-                data["hint"] = (
-                    "No approved reads on this page. Follow next."
-                    if data.get("next")
-                    else "No approved reads on this page. Refine the query in the same app or check profile policy."
-                )
-            elif not data["items"] and not data.get("unavailableApps"):
-                data["hint"] = "No matches on this page. Try fewer words or omit namespace."
         return json.dumps(data, ensure_ascii=False)
 
     return run
 
 
-def _connection_policy(ctx):
+def _connection_policy():
     # Only disclose policy. All server and OAuth writes go through native Hermes controls.
     from hermes_cli.config import load_config_readonly, managed_scope
     from hermes_cli.config_backend import get_config_backend
@@ -364,23 +285,16 @@ def _connection_policy(ctx):
     cfg = load_config_readonly()
     entry = cfg.get("plugins", {}).get("entries", {}).get("executor", {})
     grant = entry.get("mcp_allowlist", [])
-    reads = ctx.get_config("read_paths", default=[])
     return {
         "policy": "managed" if "url" in pinned else "user",
-        "mode": _mode(ctx),
         "granted": isinstance(grant, list) and "executor" in grant,
-        "read_count": len(
-            {p for p in reads if isinstance(p, str) and p.startswith("tools.") and "*" not in p}
-        )
-        if isinstance(reads, list)
-        else 0,
     }
 
 
-def _policy_rpc(ctx):
+def _policy_rpc():
     def policy(params, **kwargs):
         try:
-            return _connection_policy(ctx)
+            return _connection_policy()
         except Exception:
             # Never forward config errors or their contents through plugin RPC.
             return {"policy": "unknown"}
@@ -389,22 +303,12 @@ def _policy_rpc(ctx):
 
 
 def register(ctx):
-    registered_mode = _mode(ctx)
     if hasattr(ctx, "register_rpc"):
-        ctx.register_rpc("connection.policy", _policy_rpc(ctx))
+        ctx.register_rpc("connection.policy", _policy_rpc())
     key = secrets.token_bytes(32)
     ctx.register_skill("routing", Path(__file__).parent / "skills/routing/SKILL.md")
     for name, (operation, description, required, fields) in TOOLS.items():
-        toolset = "executor_discovery"
-        if operation == "call":
-            if registered_mode == "discovery":
-                continue
-            toolset = "executor_reads"
-            if registered_mode == "native":
-                toolset = "executor_actions"
-                fields = dict(fields)
-                fields["action_ref"] = fields.pop("read_ref")
-                description = "Run one user-authorized action. Writes may execute immediately. Copy namespace, path and action_ref from executor_describe. Never replay a paused or uncertain call."
+        toolset = "executor_actions" if operation == "call" else "executor_discovery"
         schema = {
             "name": name,
             "description": description,
@@ -419,5 +323,5 @@ def register(ctx):
             name=name,
             toolset=toolset,
             schema=schema,
-            handler=_bind(ctx, operation, required, fields, key, registered_mode),
+            handler=_bind(ctx, operation, required, fields, key),
         )
