@@ -3,6 +3,7 @@ when:
 
 variables:
   - &python_image 'ghcr.io/astral-sh/uv:0.13.8-python3.11-trixie-slim@sha256:7a0b97c592d27e887e0bb9be01c45135c8f0fc00719faa19ec1f8cbcc73d9b69'
+  - &release_image 'docker.io/woodpeckerci/plugin-release:0.3.3@sha256:26c8dec7b8b384d44b1c44cd0b041648feae80e0ba506da6f74a0a0b6ad05538'
 
 steps:
   - name: checks
@@ -15,3 +16,94 @@ steps:
       - apt-get install -y --no-install-recommends git
       - uv sync --project dev --locked
       - uv run --project dev --locked --offline prek run --all-files --stage manual
+
+  - name: desktop
+    image: docker.io/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+    commands:
+      - npm ci --prefix dev --ignore-scripts --no-audit --no-fund
+      - HERMES_DESKTOP_DIR="$(pwd)/dev" node --test tests/settings.test.mjs
+
+  - name: check-stable-promotion
+    image: *python_image
+    depends_on: [checks, desktop]
+    when:
+      - event: pull_request
+        branch: ${CI_REPO_DEFAULT_BRANCH}
+    commands:
+      - apt-get update
+      - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git
+      - python scripts/release.py check-promotion
+
+  - name: prepare-auto-release
+    image: *python_image
+    depends_on: [checks, desktop]
+    when:
+      - event: push
+        branch: ${CI_REPO_DEFAULT_BRANCH}
+    environment:
+      GITHUB_RELEASE_TOKEN:
+        from_secret: github_release_token  # pragma: allowlist secret
+    commands:
+      - apt-get update
+      - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git
+      - python scripts/release.py prepare-auto
+
+  - name: create-auto-release-tag
+    image: *python_image
+    depends_on: [prepare-auto-release]
+    when:
+      - event: push
+        branch: ${CI_REPO_DEFAULT_BRANCH}
+    environment:
+      GITHUB_RELEASE_TOKEN:
+        from_secret: github_release_token  # pragma: allowlist secret
+    commands:
+      - apt-get update
+      - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git
+      - python scripts/release.py create-auto-tag
+
+  - name: prepare-release
+    image: *python_image
+    depends_on: [checks, desktop]
+    when:
+      - event: tag
+        ref: refs/tags/v*
+    environment:
+      GITHUB_RELEASE_TOKEN:
+        from_secret: github_release_token  # pragma: allowlist secret
+    commands:
+      - apt-get update
+      - DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git
+      - python scripts/release.py prepare
+
+  - name: publish-release
+    image: *release_image
+    depends_on: [prepare-release]
+    when:
+      - event: tag
+        ref: refs/tags/v*
+    settings:
+      api_key:
+        from_secret: github_release_token  # pragma: allowlist secret
+      base_url: https://api.github.com
+      upload_url: https://uploads.github.com/
+      title: .release/title.txt
+      note: .release/notes.md
+      target: ${CI_COMMIT_SHA}
+      draft: false
+      prerelease: false
+      overwrite: false
+      file_exists: skip
+      generate_release_notes: false
+
+  - name: verify-release
+    image: *python_image
+    depends_on: [publish-release]
+    when:
+      - event: tag
+        ref: refs/tags/v*
+    environment:
+      GITHUB_RELEASE_TOKEN:
+        from_secret: github_release_token  # pragma: allowlist secret
+    commands:
+      - python scripts/release.py verify
