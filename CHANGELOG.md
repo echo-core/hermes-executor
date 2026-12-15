@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10 preview
+
+- Show path requirements and paging fields from live schemas.
+- Catch missing route values and unsupported page limits on simple routes.
+- Block concurrent and unresolved repeats of the same action within a turn.
+
 ## 0.9 preview
 
 - Breaking change. Executor manages action permissions. Existing modes and

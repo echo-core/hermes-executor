@@ -2,7 +2,9 @@
 
 import hmac
 import json
+import re
 import secrets
+import threading
 from pathlib import Path
 
 TEXT = {"type": "string", "minLength": 1}
@@ -27,7 +29,7 @@ TOOLS = {
     ),
     "executor_find": (
         "search",
-        "Search inside Executor for connected apps and actions. Set namespace to the app slug and query to action words. Pass next unchanged to continue.",
+        "Search inside Executor for connected apps and actions. Keep namespace fixed to the requested app. Include list for collections or get for one known item. Compare required_path and paging before choosing. Pass next unchanged to continue.",
         "query",
         {
             "query": TEXT,
@@ -41,7 +43,7 @@ TOOLS = {
     ),
     "executor_describe": (
         "describe",
-        "Describe one exact path from executor_find. Use its live signature and returned next_tool. A matching signature never grants user consent.",
+        "Describe one exact path from executor_find. Use its live signature and returned next_tool. If the required path needs an unknown item ID, look for a list action. A signature never grants consent.",
         "path",
         {
             "path": TEXT,
@@ -125,6 +127,119 @@ def _call_args(args):
     return {"calls": {"path": args["path"], "input": args["input"]}}
 
 
+# Recognize only the simple route object in Executor's generated input type.
+# A nested type, union of input shapes or unfamiliar syntax stays server-validated.
+_ROUTE = re.compile(
+    r"^\s*(?:\(\s*input\s*:\s*)?\{\s*(?:accountId\s*:\s*[^{};,]{1,2048}?,\s*)?"
+    r"input\s*:\s*\{\s*path\s*:\s*\{([^{}]{1,2048})\}\s*,?\s*"
+)
+_FIELD = re.compile(r'\s*("[\w$.-]+"|[\w$]+)(\??)\s*:\s*(?:string|number|boolean)\s*')
+_PAGE_KEYS = {
+    "$top",
+    "$skip",
+    "top",
+    "skip",
+    "limit",
+    "offset",
+    "page",
+    "pageSize",
+    "per_page",
+    "cursor",
+}
+_QUERY_FIELD = re.compile(
+    r'\s*("[\w$.-]+"|[\w$]+)\??\s*:\s*(?:string|number|boolean|Array<(?:string|number)>)\s*'
+)
+
+
+def _shape(raw, query_args=None):
+    if not isinstance(raw, str):
+        return {}
+    text = re.sub(r"/\*.*?\*/", "", raw.split("=>", 1)[0], flags=re.S)
+    if re.search(r"\}\s*\|", text):
+        return {}
+    out = {}
+    match = _ROUTE.match(text)
+    if match:
+        fields = [_FIELD.fullmatch(x) for x in match[1].strip().rstrip(",").split(",")]
+        if all(fields):
+            required = [f[1].strip('"') for f in fields if not f[2]]
+            if required:
+                out["required_path"] = required
+    query = re.search(r"\bquery\??\s*:\s*\{([^{}]*)\}", text)
+    if query:
+        names = re.findall(r'(?:^|,)\s*"?([\w$.-]+)"?\??\s*:', query[1])
+        paging = [name for name in names if name in _PAGE_KEYS]
+        if paging:
+            out["paging"] = paging
+        # Only reject unsupported paging in a simple, closed route query.
+        if (
+            isinstance(query_args, dict)
+            and match
+            and match.end() == query.start()
+            and text[query.end() :].lstrip().startswith((",", "}"))
+            and all(_QUERY_FIELD.fullmatch(x) for x in query[1].strip().rstrip(",").split(","))
+        ):
+            missing = (_PAGE_KEYS & query_args.keys()) - set(names)
+            if missing:
+                raise ValueError(
+                    "This signature lacks "
+                    + ", ".join(sorted(missing))
+                    + ". Find a collection action supporting the requested limit. Do not remove the limit."
+                )
+    return out
+
+
+def _candidate(item):
+    if not isinstance(item, dict):
+        return item
+    clean = {
+        k: v
+        for k, v in item.items()
+        if k not in ("action_ref", "next_tool", "required_path", "paging")
+    }
+    return {**_shape(item.get("input")), **clean}
+
+
+class _TurnGuard:
+    """Reserve an action while in flight. Keep uncertain outcomes until turn end."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.active = set()
+        self.stopped = {}
+
+    def end(self, session_id=None, **kwargs):
+        with self.lock:
+            self.stopped.pop(session_id, None)
+
+    def dispatch(self, session, path, send):
+        if not session:
+            return send()
+        slot = (session, path)
+        with self.lock:
+            if slot in self.active or path in self.stopped.get(session, ()):
+                return json.dumps(
+                    {
+                        "error": "This action is in progress, pending or unconfirmed. Stop and check the original request. Do not replay.",
+                        "retryable": False,
+                        "dispatched": False,
+                    }
+                )
+            self.active.add(slot)
+        stop = True
+        try:
+            result = send()
+            stop = json.loads(result).get("ok") is not True
+            return result
+        finally:
+            with self.lock:
+                self.active.discard(slot)
+                if stop:
+                    if session not in self.stopped and len(self.stopped) >= 1024:
+                        self.stopped.pop(next(iter(self.stopped)))
+                    self.stopped.setdefault(session, set()).add(path)
+
+
 def _uncertain(reason):
     return json.dumps(
         {"error": reason + " Check the original operation. Do not replay.", "retryable": False}
@@ -168,11 +283,11 @@ def _action_result(data, path):
     )
 
 
-def _bind(ctx, operation, required, fields, key):
+def _bind(ctx, operation, required, fields, key, guard):
     def describe(args):
         fields = TOOLS["executor_describe"][3]
         return json.loads(
-            _bind(ctx, "describe", "path", fields, key)(
+            _bind(ctx, "describe", "path", fields, key, guard)(
                 {"namespace": args["namespace"], "path": args["path"]}
             )
         )
@@ -189,8 +304,31 @@ def _bind(ctx, operation, required, fields, key):
                         live.get("error")
                         or "Signature or access changed. Run executor_describe again before calling."
                     )
+                route = args["input"].get("input")
+                path = route.get("path") if isinstance(route, dict) else None
+                if isinstance(route, dict):
+                    _shape(live["items"][0]["signature"], route.get("query"))
+                required_path = live.get("required_path", [])
+                missing = [
+                    k
+                    for k in required_path
+                    if not isinstance(path, dict) or k not in path or path[k] in ("", None)
+                ]
+                if missing:
+                    raise ValueError(
+                        "Missing input.input.path fields: "
+                        + ", ".join(missing)
+                        + ". Never invent or reuse an ID for a different role. For a collection, search for list in the same app."
+                    )
         except ValueError as exc:
             return json.dumps({"error": str(exc), "dispatched": False, "expected": list(fields)})
+        if operation == "call":
+            return guard.dispatch(
+                kwargs.get("session_id"), args["path"], lambda: send(args, params)
+            )
+        return send(args, params)
+
+    def send(args, params):
         try:
             reply = ctx.call_mcp("executor", operation, params)
         except PermissionError:
@@ -242,19 +380,30 @@ def _bind(ctx, operation, required, fields, key):
                 [args["namespace"], args["path"], matches[0]["signature"]]
             ).encode()
             ref = hmac.digest(key, payload, "sha256").hex()[:16]
-            data = {**data, "items": matches, "action_ref": ref, "next_tool": "executor_call"}
+            data = dict(data)
+            data.pop("required_path", None)
+            data.pop("paging", None)
+            data = {
+                **data,
+                **_shape(matches[0]["signature"]),
+                "items": matches,
+                "action_ref": ref,
+                "next_tool": "executor_call",
+            }
         if operation == "search":
             if not isinstance(data.get("items"), list):
                 return _error("Missing Executor search results. Check the native schema.")
             data = dict(data)
             data.pop("action_ref", None)
             data.pop("next_tool", None)
-            data["items"] = [
-                {k: v for k, v in item.items() if k not in ("action_ref", "next_tool")}
-                if isinstance(item, dict)
-                else item
-                for item in data["items"]
-            ]
+            data["items"] = [_candidate(item) for item in data["items"]]
+            if any(
+                isinstance(i, dict) and ("required_path" in i or "paging" in i)
+                for i in data["items"]
+            ):
+                data["selection_hint"] = (
+                    "For a collection, prefer a list action with paging and only known parent fields. For a specific or default object, use the matching getter. Never list a broader collection to guess the default."
+                )
             if "namespace" not in params and data["items"]:
                 data["hint"] = (
                     "These matches span the connected catalog. For a named app, search again "
@@ -305,6 +454,9 @@ def _policy_rpc():
 def register(ctx):
     if hasattr(ctx, "register_rpc"):
         ctx.register_rpc("connection.policy", _policy_rpc())
+    guard = _TurnGuard()
+    if hasattr(ctx, "register_hook"):
+        ctx.register_hook("on_session_end", guard.end)
     key = secrets.token_bytes(32)
     ctx.register_skill("routing", Path(__file__).parent / "skills/routing/SKILL.md")
     for name, (operation, description, required, fields) in TOOLS.items():
@@ -323,5 +475,5 @@ def register(ctx):
             name=name,
             toolset=toolset,
             schema=schema,
-            handler=_bind(ctx, operation, required, fields, key),
+            handler=_bind(ctx, operation, required, fields, key, guard),
         )

@@ -22,7 +22,14 @@ plugin and start a fresh chat. Old references and filters are invalid.
 | `executor_guidance` | An `app` slug lists guidance. Add a skill `name` to read it. |
 | `executor_call` | The same `namespace` and `path`, the returned `action_ref` and the complete `input` object matching the live signature. |
 
-Follow `next` even on empty pages. The helper checks the signature again
+Follow `next` even on empty pages. Compare `required_path` and `paging` when
+present. A collection usually needs just the parent identifiers. A getter
+for one child requires its own ID. Keep the requested scope and limits.
+After a pending or uncertain result, check the original operation. In a
+Hermes session the helper blocks another dispatch of that action for
+the rest of the turn, including calls with changed arguments.
+
+The helper checks the signature again
 before dispatch. Describe again after a plugin reload or signature change.
 Keep native resume available for pending requests. Never replay an
 uncertain action.

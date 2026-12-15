@@ -15,6 +15,26 @@ It validates the envelope and forwards the complete input object once.
 Executor validates action-specific fields. The helper checks both result
 levels and preserves pending requests for native resume.
 
+## Action selection and repeated requests
+
+Search preserves server ordering. Compact input types and full signatures
+provide optional path and pagination hints. For simple generated routes
+the helper rejects absent required path values and unsupported paging
+fields in closed, flat queries before dispatch. These checks are partial.
+Executor validates the actual payload. No app names, model branches or
+action catalog are involved.
+
+The guard belongs to one registration. With a Hermes session ID it reserves
+an action path during dispatch. Concurrent calls on that path must be
+serialized, including calls targeting different accounts. Success releases
+the path for pagination. Other outcomes hold it through the turn, even if
+the caller changes arguments or describes the action again. The documented
+`on_session_end` hook clears stopped paths. The guard retains no inputs,
+outputs or approval data. It bounds retained stopped sessions at 1024.
+Guards do not span restarts, reloads, different paths, native MCP calls or
+invocations lacking a session ID. This cannot guarantee exactly-once execution.
+Never retry an unresolved request on a later turn without checking its status.
+
 ## Connection settings
 
 The agent registers a read-only policy RPC scoped by Hermes. It returns
@@ -61,6 +81,12 @@ of `"off"` exposes all enabled schemas directly, increasing context use.
 The plugin supports either mode and never changes that setting. For a
 controlled comparison record the original setting, verify the actual tool
 surface in fresh sessions and restore the original setting afterward.
+
+The [plugin API](https://github.com/NousResearch/hermes-agent/blob/8742d763e09a128d732141fd738561d77043eed0/hermes_cli/plugins_context.py)
+has no direct-visibility registration flag. The [classifier](https://github.com/NousResearch/hermes-agent/blob/8742d763e09a128d732141fd738561d77043eed0/tools/deferral.py)
+automatically considers non-core plugin toolsets deferrable. The defer
+list cannot selectively exempt these helpers. A per-tool opt-out requires
+upstream support. Keep the user's normal tool visibility setting.
 
 ## Acceptance
 

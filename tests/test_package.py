@@ -140,9 +140,9 @@ def test_same_action_different_app():
 PATH = "tools.example.list"
 
 
-def prepare(ctx):
+def prepare(ctx, signature="list()"):
     saved = ctx.reply
-    ctx.reply = {"ok": True, "result": {"items": [{"path": PATH, "signature": "list()"}]}}
+    ctx.reply = {"ok": True, "result": {"items": [{"path": PATH, "signature": signature}]}}
     field = "action_ref"
     ref = ctx.run("describe", namespace="example", path=PATH)[field]
     describe = ctx.reply
@@ -372,3 +372,111 @@ def test_uncertain_call_stops(reply):
     out = ctx.run("call", **prepare(ctx))
     assert not out["retryable"] and "private" not in out["error"]
     assert [a[1] for a in ctx.calls] == ["describe", "describe", "call"]
+
+
+ROUTE = '{ accountId: "A", input: { path: { "parent-id": string, child?: number }, query?: { $top?: number, offset?: number } } }'
+ITEM = "{ input: { path: { parent: string, child: string }, query?: { $select?: Array<string> } } }"
+
+
+def test_shape_hints_are_live_and_preserve_ranking_and_cursor():
+    items = [{"path": PATH, "input": s} for s in (ITEM, ROUTE, "unknown")]
+    cursor = {"query": "list", "offset": 3}
+    out = Context({"items": items, "next": cursor}).run("find", query="list")
+    assert out["next"] == cursor
+    assert [x["input"] for x in out["items"]] == [ITEM, ROUTE, "unknown"]
+    a, b, c = out["items"]
+    assert a["required_path"] == ["parent", "child"] and "paging" not in a
+    assert b["required_path"] == ["parent-id"] and b["paging"] == ["$top", "offset"]
+    assert "required_path" not in c and "paging" not in c
+
+
+def test_missing_route_or_unsupported_limit_does_not_dispatch():
+    ctx = Context()
+    args = prepare(ctx, "(input: " + ITEM + ") => Promise<{value: string}>")
+    for route in [
+        {"path": {"parent": "id"}},
+        {"path": {"parent": "id", "child": "other"}, "query": {"$top": 1}},
+    ]:
+        args["input"] = {"input": route}
+        assert ctx.run("call", **args)["dispatched"] is False
+    assert all(op == "describe" for _, op, _ in ctx.calls)
+
+
+@pytest.mark.parametrize(
+    "signature",
+    [
+        ROUTE,
+        ROUTE.replace("number", "/** @integer */ number"),
+        "unknown",
+        ITEM + " | " + ROUTE,
+        ITEM.replace("child: string", "child: Map<K,V>").replace(
+            "$select?: Array<string>", "[key: string]: unknown"
+        ),
+    ],
+)
+def test_supported_or_unknown_shapes_reach_server(signature):
+    ctx = Context()
+    args = prepare(ctx, "(input: " + signature + ") => Result")
+    args["input"] = {"accountId": "A", "input": {"path": {"parent-id": "p"}, "query": {"$top": 1}}}
+    ctx.run("call", **args)
+    assert ctx.calls[-1][1] == "call"
+
+
+class HookContext(Context):
+    def register_hook(self, name, handler):
+        assert name == "on_session_end"
+        self.end = handler
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        TimeoutError(),
+        {"ok": True, "result": {"status": "approval-required", "requestId": "req"}},
+        {"ok": False},
+        {"ok": True, "truncated": True},
+    ],
+)
+def test_guard_blocks_changed_inputs_until_turn_end_and_isolates_sessions(reply):
+    ctx = HookContext()
+    ctx.reply = reply
+    args = prepare(ctx)
+    assert not ctx.run("call", **args)["retryable"]
+    args["input"] = {"changed": True}
+    blocked = ctx.run("call", **args)
+    assert not blocked["dispatched"] and not blocked["retryable"]
+    ctx.tools["executor_call"]["handler"](args, session_id="other")
+    ctx.end(session_id="other", completed=False)
+    assert not ctx.run("call", **args)["dispatched"]
+    ctx.end(session_id="test", completed=True)
+    ctx.run("call", **args)
+    assert [op for _, op, _ in ctx.calls].count("call") == 3
+
+
+def test_inflight_blocks_duplicates_but_success_releases_path():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    entered, release = Event(), Event()
+    ctx = Context(
+        {"status": "completed", "execution": {"ok": True, "value": {"ok": True, "value": []}}}
+    )
+    args = prepare(ctx)
+    original = ctx.call_mcp
+
+    def pause(server, op, params):
+        if op == "call":
+            entered.set()
+            assert release.wait(4)
+        return original(server, op, params)
+
+    ctx.call_mcp = pause
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(ctx.run, "call", **args)
+        try:
+            assert entered.wait(2)
+            assert not ctx.run("call", **args)["dispatched"]
+        finally:
+            release.set()
+        assert first.result()["ok"]
+    assert ctx.run("call", **args)["ok"]

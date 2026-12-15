@@ -1,5 +1,5 @@
 name: executor
-version: 0.9.0-dev.1
+version: 0.10.0-dev.1
 kind: standalone
 author: echo-core
 homepage: https://github.com/echo-core/hermes-executor
@@ -9,3 +9,5 @@ provides_tools:
   - executor_describe
   - executor_guidance
   - executor_call
+provides_hooks:
+  - on_session_end
