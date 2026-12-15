@@ -525,3 +525,10 @@ def test_account_type_comes_from_server():
     args["input"] = {"accountId": 0, "input": {}}
     ctx.run("call", **args)
     assert ctx.calls[-1][1] == "call"
+
+
+def test_return_union_does_not_mask_account_nesting_or_add_paging():
+    sig = "(input: {accountId: string, input: {}}): Promise<{x: {} | null, query: {limit: number}}>"
+    ctx = Context({"items": [{"path": PATH, "signature": sig}]})
+    out = ctx.run("describe", namespace="example", path=PATH)
+    assert "input_layout" in out and "paging" not in out

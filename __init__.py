@@ -157,7 +157,9 @@ _QUERY_FIELD = re.compile(
 def _shape(raw, query_args=None):
     if not isinstance(raw, str):
         return {}
-    text = re.sub(r"/\*.*?\*/", "", raw.split("=>", 1)[0], flags=re.S)
+    text = re.sub(
+        r"/\*.*?\*/", "", re.split(r"=>|\)\s*:\s*Promise\s*<", raw, maxsplit=1)[0], flags=re.S
+    )
     if re.search(r"\}\s*\|", text):
         return {}
     out = {}
