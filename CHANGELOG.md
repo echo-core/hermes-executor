@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.10.0
+
+- First stable release of the bundled routing skill, four live action
+  helpers and profile-specific connection settings.
+- Preserve native Executor OAuth, approvals and advanced tools.
+- Review Executor grants before updating from 0.8 or earlier. Local
+  permission modes and read lists no longer restrict actions.
+- See the [upgrade guide](docs/releases/v0.10.0.md).
+
 ## 0.10 preview
 
 - Accept JSON-quoted app, router and action names in action paths and preserve their exact spelling.
