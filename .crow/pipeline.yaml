@@ -18,6 +18,7 @@ steps:
       - uv run --project dev --locked --offline prek run --all-files --stage manual
 
   - name: desktop
+    depends_on: []
     image: docker.io/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
     commands:
       - npm ci --prefix dev --ignore-scripts --no-audit --no-fund
