@@ -53,11 +53,24 @@ def test_registration_and_skill():
     for file in ("pyproject.toml", "uv.lock", "mcp.json", "plugin.json"):
         assert not (ROOT / file).exists()
     body = SKILL.read_text()
-    assert len(body.split()) <= 250
+    assert len(body.split()) <= 340
     example = json.loads(body.split("```json\n")[1].split("```")[0])
     (call,) = example["calls"]
     ctx.tools[call["name"]]["handler"](call["arguments"])
     assert ctx.calls == [("executor", "search", {"namespace": "example", "query": "list folders"})]
+
+
+def test_upload_verification_skill_preserves_write_outcome():
+    body = " ".join(SKILL.read_text().split())
+    assert "Keep each accepted upload result." in body
+    assert "live schema to find an authorized read for the returned object" in body
+    assert "complete bytes with the original payload, directly or by checksum" in body
+    assert "Metadata and partial bytes are insufficient." in body
+    assert "report verified success and stop for that item" in body
+    assert "Upload accepted. Verification incomplete." in body
+    assert "Never replay the upload or try another write" in body
+    assert "For pending uploads, wait for successful resume before readback." in body
+    assert not any(term in body.lower() for term in ("onedrive", "drive-id", "driveitem"))
 
 
 def test_search_and_pagination():
@@ -168,6 +181,72 @@ def test_single_action_and_isolation():
 
 
 @pytest.mark.parametrize(
+    ("app", "reference", "readback"),
+    [
+        ("onedrive", {"driveId": "drive-1", "itemId": "file-1"}, {"base64": "c2FtcGxl"}),
+        ("storage", {"key": "folder/file"}, {"base64": "c2FtcGxl"}),
+        ("storage", {"key": "folder/file"}, {"base64": "b3RoZXI="}),
+        ("storage", {"key": "folder/file"}, {"size": 6}),
+        ("storage", {"key": "folder/file"}, None),
+    ],
+    ids=["drive-item", "object-key", "mismatch", "metadata-only", "failed-read"],
+)
+def test_upload_and_readback_keep_distinct_results(app, reference, readback):
+    ctx = Context()
+    upload = f"tools.{app}.upload"
+    read = f"tools.{app}.readContent"
+    dispatched = []
+
+    def invoke(server, operation, params):
+        assert server == "executor"
+        if operation == "describe":
+            (path,) = params["paths"]
+            fields = ("base64",) if path == upload else tuple(reference)
+            inputs = ", ".join(f"{field}: string" for field in fields)
+            signature = f"(input: {{ accountId: string, input: {{ {inputs} }} }}) => Result"
+            return {"ok": True, "result": {"items": [{"path": path, "signature": signature}]}}
+        assert operation == "call"
+        request = params["calls"]
+        dispatched.append(request)
+        if request["path"] == read and readback is None:
+            raise TimeoutError
+        value = reference if request["path"] == upload else readback
+        return {
+            "ok": True,
+            "result": {
+                "status": "completed",
+                "execution": {"ok": True, "value": {"ok": True, "value": value}},
+            },
+        }
+
+    def call(path, args):
+        action_ref = ctx.run("describe", namespace=app, path=path)["action_ref"]
+        return ctx.run(
+            "call",
+            namespace=app,
+            path=path,
+            action_ref=action_ref,
+            input={"accountId": "fixture", "input": args},
+        )
+
+    ctx.call_mcp = invoke
+    original = {"base64": "c2FtcGxl"}
+    accepted = call(upload, original)
+    assert accepted["ok"] and accepted["value"] == reference
+    result = call(read, accepted["value"])
+    if readback is None:
+        assert result["retryable"] is False
+        assert "error" in result
+    else:
+        assert result["ok"] and result["value"] == readback
+    assert accepted["ok"] and accepted["value"] == reference
+    assert dispatched == [
+        {"path": upload, "input": {"accountId": "fixture", "input": original}},
+        {"path": read, "input": {"accountId": "fixture", "input": reference}},
+    ]
+
+
+@pytest.mark.parametrize(
     "args",
     [
         {"path": PATH},
@@ -190,8 +269,12 @@ def test_read_guards(args):
 def test_paused_call_is_not_replayed(status):
     payload = {"status": status, "requestId": "fixture"}
     ctx = Context(payload)
-    assert ctx.run("call", **prepare(ctx))["pending"] == payload
-    assert len(ctx.calls) == 3
+    args = prepare(ctx)
+    result = ctx.run("call", **args)
+    assert result["pending"] == payload
+    assert "native resume with the original requestId in this session" in result["instruction"]
+    assert ctx.run("call", **args)["dispatched"] is False
+    assert [op for _, op, _ in ctx.calls].count("call") == 1
 
 
 @pytest.mark.parametrize(
